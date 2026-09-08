@@ -4,24 +4,24 @@ import androidx.compose.ui.graphics.Color
 
 object TarikiColors {
     // Backgrounds
-    val Cream        = Color(0xFFF7FBF1)   // Primary screen background (Natural Tones `#F7FBF1` - soft off-white green)
+    val Cream        = Color(0xFFFDF5E6)   // Primary screen background (Old Lace / Creamy Beige)
     val White        = Color(0xFFFFFFFF)   // Input field background, outlined card background
     val BlackSurface = Color(0xFF11140E)   // Dark theme screen background
 
     // Primary action color (header, filled buttons, keypad keys)
-    val DarkGreen    = Color(0xFF3A693D)   // Natural Tones green `#3A693D`
-    val KeyGreen     = Color(0xFFD7E8CD)   // Light highlighting container green `#D7E8CD`
+    val DarkCream    = Color(0xFF8B7355)   // Warm deep beige/brown for actions
+    val KeyCream     = Color(0xFFF5EBD8)   // Light creamy container for keys
 
     // Text
-    val TextPrimary  = Color(0xFF191D17)   // Natural Tones extremely dark charcoal `#191D17`
-    val TextMuted    = Color(0xFF73796E)   // Natural Tones secondary muted gray-green `#73796E`
+    val TextPrimary  = Color(0xFF2D2924)   // Deep charcoal with warm undertones
+    val TextMuted    = Color(0xFF7D7569)   // Muted warm gray-beige
 
     // Borders & dividers
-    val Border       = Color(0xFFDFE4D7)   // Natural Tones light border `#DFE4D7`
-    val LightGray    = Color(0xFFEFF1E9)   // Natural Tones secondary container cream-green `#EFF1E9`
+    val Border       = Color(0xFFE8DFCC)   // Light creamy border
+    val LightBeige   = Color(0xFFFAF3E0)   // Secondary container cream
 
     // Semantic colors aligned with Natural Tones
-    val Success      = Color(0xFF384D35)   // Olive dark success `#384D35`
+    val Success      = Color(0xFF6D5D44)   // Warm brown success
     val Error        = Color(0xFFBA1A1A)   // Safe dark warm error red
     val Warning      = Color(0xFFA97B00)   // Organic warm amber-gold
 }

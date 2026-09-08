@@ -116,4 +116,11 @@
     <string name="documents">Documents</string>
     <string name="add_photo">Ajouter une photo</string>
     <string name="full_name_hint">Ali Benflis</string>
+
+    <!-- App Updates & Blocking -->
+    <string name="update_available">Mise à jour disponible</string>
+    <string name="update_msg">Une nouvelle version de l\'application est disponible. Veuillez mettre à jour pour continuer.</string>
+    <string name="update_btn">Mettre à jour maintenant</string>
+    <string name="account_blocked_title">Compte bloqué</string>
+    <string name="account_blocked_msg">Votre compte a été désactivé. Veuillez contacter le support pour plus d\'informations.</string>
 </resources>

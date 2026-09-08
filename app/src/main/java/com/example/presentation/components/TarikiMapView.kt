@@ -142,7 +142,7 @@ fun TarikiMapView(
             }
 
             if (routePoints.isNotEmpty()) {
-                Polyline(points = routePoints, color = TarikiColors.DarkGreen, width = 12f)
+                Polyline(points = routePoints, color = TarikiColors.DarkCream, width = 12f)
             }
 
             if (driverRoutePoints.isNotEmpty()) {

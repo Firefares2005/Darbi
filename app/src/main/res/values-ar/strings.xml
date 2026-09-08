@@ -116,4 +116,11 @@
     <string name="documents">الوثائق</string>
     <string name="add_photo">إضافة صورة</string>
     <string name="full_name_hint">علي بن فليس</string>
+
+    <!-- App Updates & Blocking -->
+    <string name="update_available">تحديث متوفر</string>
+    <string name="update_msg">يتوفر إصدار جديد من التطبيق. يرجى التحديث لمتابعة الاستخدام.</string>
+    <string name="update_btn">التحديث الآن</string>
+    <string name="account_blocked_title">الحساب محظور</string>
+    <string name="account_blocked_msg">تم إيقاف حسابك. يرجى التواصل مع الإدارة لمزيد من المعلومات.</string>
 </resources>

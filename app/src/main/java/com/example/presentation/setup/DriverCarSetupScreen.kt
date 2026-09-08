@@ -1,6 +1,7 @@
 package com.example.presentation.setup
 
 import android.net.Uri
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -70,7 +71,7 @@ fun DriverCarSetupScreen(
     LaunchedEffect(Unit) { visible = true }
 
     val carImagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             carPhotoUri = uri
@@ -88,7 +89,7 @@ fun DriverCarSetupScreen(
     }
 
     val licenseImagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             licensePhotoUri = uri
@@ -214,7 +215,11 @@ fun DriverCarSetupScreen(
                             photoUri = carPhotoUri,
                             isUploading = isUploadingCar,
                             uploadSuccess = carUploadSuccess,
-                            onClick = { carImagePickerLauncher.launch("image/*") }
+                            onClick = {
+                            carImagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
                         )
 
                         PhotoUploadCard(
@@ -223,7 +228,11 @@ fun DriverCarSetupScreen(
                             photoUri = licensePhotoUri,
                             isUploading = isUploadingLicense,
                             uploadSuccess = licenseUploadSuccess,
-                            onClick = { licenseImagePickerLauncher.launch("image/*") }
+                            onClick = {
+                            licenseImagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
                         )
                     }
                 }

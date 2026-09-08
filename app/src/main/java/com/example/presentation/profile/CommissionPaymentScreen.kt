@@ -1,6 +1,7 @@
 package com.example.presentation.profile
 
 import android.net.Uri
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -68,7 +69,7 @@ fun CommissionPaymentScreen(
     val hasZeroCommission = commissionAmount <= 0
 
     val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri -> selectedImageUri = uri }
 
     if (showSuccessDialog) {
@@ -293,7 +294,11 @@ fun CommissionPaymentScreen(
                                             MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
                                         shape = RoundedCornerShape(12.dp)
                                     )
-                                    .clickable { imagePicker.launch("image/*") },
+                                    .clickable {
+                                    imagePicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (selectedImageUri != null) {

@@ -214,6 +214,7 @@ fun PassengerHomeScreen(
     var driverLatState by remember { mutableStateOf<Double?>(null) }
     var driverLngState by remember { mutableStateOf<Double?>(null) }
 
+    val defaultPassengerName = stringResource(R.string.passenger_default)
     LaunchedEffect(flowState, pickupLat, pickupLng) {
         val driverId = when (val s = flowState) {
             is PassengerFlowState.RideAccepted -> s.acceptedOffer.driverId
@@ -244,14 +245,25 @@ fun PassengerHomeScreen(
         }
     }
 
-    val defaultPassengerName = stringResource(R.string.passenger_default)
     LaunchedEffect(Unit) {
         val details = SessionManager.getUserDetails()
+        val pId = details["id"] ?: ""
+        
+        // Initial values from session for immediate display
         passengerName = details["name"] ?: defaultPassengerName
         passengerAvatar = details["avatar"] ?: ""
         
-        val pId = details["id"] ?: ""
         if (pId.isNotEmpty()) {
+            // Observe user changes from Room
+            coroutineScope.launch {
+                TarikiRepository.getUserFlow(pId).collect { user ->
+                    if (user != null) {
+                        passengerName = user.fullName ?: defaultPassengerName
+                        passengerAvatar = user.profilePhotoUrl ?: ""
+                    }
+                }
+            }
+
             val activeReq = TarikiRepository.getActiveRideRequestForPassenger(pId)
             if (activeReq != null) {
                 proposedPrice = activeReq.finalPrice ?: activeReq.passengerProposedPrice

@@ -120,9 +120,9 @@ fun PinSetupScreen(
                     Text(text = stringResource(R.string.pin_mismatch), color = Color.Red, fontSize = 14.sp)
                 } else if (isSuccess) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CheckCircle, null, tint = TarikiColors.DarkGreen, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.CheckCircle, null, tint = TarikiColors.DarkCream, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(text = stringResource(R.string.success), color = TarikiColors.DarkGreen, fontWeight = FontWeight.Bold)
+                        Text(text = stringResource(R.string.success), color = TarikiColors.DarkCream, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -153,7 +153,7 @@ fun PinSetupScreen(
 @Composable
 fun PinDot(filled: Boolean) {
     val size by animateDpAsState(if (filled) 16.dp else 12.dp)
-    val color by animateColorAsState(if (filled) TarikiColors.DarkGreen else TarikiColors.Border)
+    val color by animateColorAsState(if (filled) TarikiColors.DarkCream else TarikiColors.Border)
     
     Box(
         modifier = Modifier

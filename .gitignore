@@ -16,3 +16,18 @@
 local.properties
 .env
 debug.keystore
+
+# Secure secrets directory
+/secrets/
+
+# Security fallbacks
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+google-services.json
+
+*.aab
+*.apk
+/app/release/

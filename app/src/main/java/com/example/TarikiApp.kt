@@ -7,11 +7,13 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.example.core.config.SessionManager
+import com.example.data.repository.TarikiRepository
 
 class TarikiApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         SessionManager.init(this)
+        TarikiRepository.init(this)
     }
 
     override fun newImageLoader(): ImageLoader {

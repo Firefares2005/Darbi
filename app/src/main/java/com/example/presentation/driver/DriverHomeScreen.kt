@@ -213,11 +213,24 @@ fun DriverHomeScreen(
     val defaultDriverName = stringResource(R.string.driver_default)
     LaunchedEffect(Unit) {
         val details = SessionManager.getUserDetails()
-        driverName = details["name"] ?: defaultDriverName
         driverId = details["id"] ?: "sim_driver"
+        
+        // Initial values from session
+        driverName = details["name"] ?: defaultDriverName
         driverAvatar = details["avatar"] ?: ""
 
         if (driverId.isNotEmpty() && driverId != "sim_driver") {
+            // Observe user changes from Room
+            coroutineScope.launch {
+                TarikiRepository.getUserFlow(driverId).collect { user ->
+                    if (user != null) {
+                        driverName = user.fullName ?: defaultDriverName
+                        driverAvatar = user.profilePhotoUrl ?: ""
+                        driverRating = (user.rating ?: 5.0).toString()
+                    }
+                }
+            }
+
             val activeReq = TarikiRepository.getActiveRideRequestForDriver(driverId)
             if (activeReq != null) {
                 flowState = when (activeReq.status) {
@@ -238,9 +251,12 @@ fun DriverHomeScreen(
                         }
                     }
                 } else {
-                    val profile = TarikiRepository.getDriverProfile(driverId).getOrNull()
-                    if (profile?.isOnline == true) {
-                        flowState = DriverFlowState.IdleOnline
+                    coroutineScope.launch {
+                        TarikiRepository.getDriverProfileFlow(driverId).collect { profile ->
+                            if (profile?.isOnline == true) {
+                                flowState = DriverFlowState.IdleOnline
+                            }
+                        }
                     }
                 }
             }

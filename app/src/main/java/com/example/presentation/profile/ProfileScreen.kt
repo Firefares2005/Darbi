@@ -55,19 +55,27 @@ fun ProfileScreen(
     val isDarkState = SessionManager.isDarkMode().collectAsState(initial = false)
     val isDark = isDarkState.value
 
+    LaunchedEffect(userId) {
+        if (userId.isNotEmpty()) {
+            TarikiRepository.getUserFlow(userId).collect { user ->
+                if (user != null) {
+                    name = user.fullName ?: ""
+                    avatarUrl = user.profilePhotoUrl ?: ""
+                    commissionDue = user.commissionDue ?: 0
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         val details = SessionManager.getUserDetails()
         userId = details["id"] ?: ""
-        name = details["name"] ?: ""
         userType = details["type"] ?: ""
         phone = details["phone"] ?: ""
+        
+        // Initial values from session for immediate display
+        name = details["name"] ?: ""
         avatarUrl = details["avatar"] ?: ""
-
-        if (userId.isNotEmpty()) {
-            TarikiRepository.getUserById(userId).onSuccess { user ->
-                commissionDue = user?.commissionDue ?: 0
-            }
-        }
     }
 
     Scaffold(
@@ -194,7 +202,7 @@ fun ProfileScreen(
                                 },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = TarikiColors.DarkGreen
+                                    checkedTrackColor = TarikiColors.DarkCream
                                 )
                             )
                         }

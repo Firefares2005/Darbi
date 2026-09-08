@@ -40,12 +40,15 @@ fun RideHistoryScreen(
     LaunchedEffect(Unit) {
         val details = SessionManager.getUserDetails()
         userId = details["id"] ?: ""
+    }
+
+    LaunchedEffect(userId) {
         if (userId.isNotEmpty()) {
-            TarikiRepository.getRideHistory(userId).onSuccess { history ->
+            TarikiRepository.getRideHistoryFlow(userId).collect { history ->
                 rideHistory = history
+                isLoading = false
             }
         }
-        isLoading = false
     }
 
     Scaffold(
@@ -167,7 +170,7 @@ fun HistoryRideCard(ride: RideRequest, currentUserId: String) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(top = 3.dp)
                 ) {
-                    Box(Modifier.size(8.dp).background(TarikiColors.DarkGreen, CircleShape))
+                    Box(Modifier.size(8.dp).background(TarikiColors.DarkCream, CircleShape))
                     Box(Modifier.height(26.dp).width(1.5.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)))
                     Box(Modifier.size(8.dp).background(Color(0xFFE53935), CircleShape))
                 }

@@ -1,14 +1,11 @@
 package com.example.data.repository
 
+import android.content.Context
 import android.util.Log
 import com.example.core.config.SupabaseConfig
 import com.example.core.utils.LocationUtils
-import com.example.data.models.ActiveRide
-import com.example.data.models.DriverOffer
-import com.example.data.models.DriverProfile
-import com.example.data.models.RideRequest
-import com.example.data.models.User
-import com.example.data.models.CommissionPayment
+import com.example.data.local.TarikiDatabase
+import com.example.data.models.*
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
@@ -20,12 +17,21 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
 object TarikiRepository {
     private const val TAG = "TarikiRepository"
     private val supabase = SupabaseConfig.client
+    private lateinit var database: TarikiDatabase
+    private val repositoryScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
+
+    fun init(context: Context) {
+        database = TarikiDatabase.getDatabase(context)
+    }
+
+    private val dao by lazy { database.tarikiDao() }
 
     private val _offersStream = MutableSharedFlow<DriverOffer>()
     val offersStream: Flow<DriverOffer> = _offersStream
@@ -85,7 +91,9 @@ object TarikiRepository {
                         Log.e(TAG, "Update user device_id failed", e)
                     }
                 }
-                Result.success(response.copy(deviceId = deviceId ?: response.deviceId))
+                val finalUser = response.copy(deviceId = deviceId ?: response.deviceId)
+                dao.insertUser(finalUser)
+                Result.success(finalUser)
             } else {
                 Log.d(TAG, "User not found, registering new user phone=$phone")
                 val newUser = User(
@@ -103,6 +111,7 @@ object TarikiRepository {
                 } catch (e: Exception) {
                     Log.e(TAG, "SQL insert failed, using memory persistence", e)
                 }
+                dao.insertUser(newUser)
                 simulatedUser = newUser
                 Result.success(newUser)
             }
@@ -179,11 +188,28 @@ object TarikiRepository {
         }
     }
 
+    fun getDriverProfileFlow(userId: String): Flow<DriverProfile?> {
+        repositoryScope.launch {
+            try {
+                val response = supabase.postgrest.from("driver_profiles").select {
+                    filter { eq("user_id", userId) }
+                }.decodeSingleOrNull<DriverProfile>()
+                if (response != null) {
+                    dao.insertDriverProfile(response)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "getDriverProfileFlow sync error", e)
+            }
+        }
+        return dao.getDriverProfile(userId)
+    }
+
     suspend fun getDriverProfile(userId: String): Result<DriverProfile?> = withContext(Dispatchers.IO) {
         try {
             val response = supabase.postgrest.from("driver_profiles").select {
                 filter { eq("user_id", userId) }
             }.decodeSingleOrNull<DriverProfile>()
+            if (response != null) dao.insertDriverProfile(response)
             Result.success(response ?: simulatedDriverProfile)
         } catch (e: Exception) {
             Log.e(TAG, "getDriverProfile error", e)
@@ -293,7 +319,7 @@ object TarikiRepository {
                 }.decodeList<Map<String, kotlinx.serialization.json.JsonElement>>()
                 rawList.map { map ->
                     RideRequest(
-                        id = map["id"]?.toString()?.replace("\"", ""),
+                        id = map["id"]?.toString()?.replace("\"", "") ?: "",
                         passengerId = map["passenger_id"]?.toString()?.replace("\"", "") ?: "",
                         pickupLat = map["pickup_lat"]?.toString()?.toDoubleOrNull() ?: 36.75,
                         pickupLng = map["pickup_lng"]?.toString()?.toDoubleOrNull() ?: 3.05,
@@ -496,11 +522,32 @@ object TarikiRepository {
         }
     }
 
+    fun getUserFlow(userId: String): Flow<User?> {
+        repositoryScope.launch {
+            try {
+                val response = supabase.postgrest.from("users").select {
+                    filter { eq("id", userId) }
+                }.decodeSingleOrNull<User>()
+                if (response != null) {
+                    dao.insertUser(response)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "getUserFlow sync error", e)
+            }
+        }
+        return dao.getUser(userId)
+    }
+
     suspend fun getUserById(userId: String): Result<User?> = withContext(Dispatchers.IO) {
+        // Return from cache first for speed if available
+        val cached = dao.getUserSync(userId)
+        if (cached != null) return@withContext Result.success(cached)
+
         try {
             val response = supabase.postgrest.from("users").select {
                 filter { eq("id", userId) }
             }.decodeSingleOrNull<User>()
+            if (response != null) dao.insertUser(response)
             Result.success(response ?: (if (simulatedUser?.id == userId) simulatedUser else null))
         } catch (e: Exception) {
             Log.e(TAG, "getUserById error", e)
@@ -565,22 +612,21 @@ object TarikiRepository {
     }
 
     suspend fun getActiveRideRequestForPassenger(passengerId: String): RideRequest? = withContext(Dispatchers.IO) {
-        val local = simulatedRideRequests.firstOrNull {
-            it.passengerId == passengerId &&
-                    it.status in listOf("searching", "accepted", "driver_arrived", "in_progress")
-        }
-        return@withContext try {
+        try {
             val response = supabase.postgrest.from("ride_requests").select {
                 filter { eq("passenger_id", passengerId) }
             }.decodeList<RideRequest>()
             val active = response.firstOrNull {
                 it.status in listOf("searching", "accepted", "driver_arrived", "in_progress")
             }
-            if (active != null) updateLocalRideRequestInSimulated(active)
-            active ?: local
+            if (active != null) dao.insertRide(active)
+            active
         } catch (e: Exception) {
             Log.e(TAG, "getActiveRideRequestForPassenger error: ${e.message}", e)
-            local
+            simulatedRideRequests.firstOrNull {
+                it.passengerId == passengerId &&
+                        it.status in listOf("searching", "accepted", "driver_arrived", "in_progress")
+            }
         }
     }
 
@@ -603,22 +649,21 @@ object TarikiRepository {
     }
 
     suspend fun getActiveRideRequestForDriver(driverId: String): RideRequest? = withContext(Dispatchers.IO) {
-        val local = simulatedRideRequests.firstOrNull {
-            it.acceptedDriverId == driverId &&
-                    it.status in listOf("accepted", "driver_arrived", "in_progress")
-        }
-        return@withContext try {
+        try {
             val response = supabase.postgrest.from("ride_requests").select {
                 filter { eq("accepted_driver_id", driverId) }
             }.decodeList<RideRequest>()
             val active = response.firstOrNull {
                 it.status in listOf("accepted", "driver_arrived", "in_progress")
             }
-            if (active != null) updateLocalRideRequestInSimulated(active)
-            active ?: local
+            if (active != null) dao.insertRide(active)
+            active
         } catch (e: Exception) {
             Log.e(TAG, "getActiveRideRequestForDriver error: ${e.message}", e)
-            local
+            simulatedRideRequests.firstOrNull {
+                it.acceptedDriverId == driverId &&
+                        it.status in listOf("accepted", "driver_arrived", "in_progress")
+            }
         }
     }
 
@@ -644,22 +689,26 @@ object TarikiRepository {
         }
     }
 
-    suspend fun getRideHistory(userId: String): Result<List<RideRequest>> = withContext(Dispatchers.IO) {
-        return@withContext try {
+    fun getRideHistoryFlow(userId: String): Flow<List<RideRequest>> {
+        // Trigger background sync
+        repositoryScope.launch {
+            syncRideHistory(userId)
+        }
+        return dao.getRideHistory(userId)
+    }
+
+    private suspend fun syncRideHistory(userId: String) = withContext(Dispatchers.IO) {
+        try {
             val pRides = supabase.postgrest.from("ride_requests").select {
                 filter { eq("passenger_id", userId) }
             }.decodeList<RideRequest>()
             val dRides = supabase.postgrest.from("ride_requests").select {
                 filter { eq("accepted_driver_id", userId) }
             }.decodeList<RideRequest>()
-            val combined = (pRides + dRides).distinctBy { it.id }.sortedByDescending { it.createdAt ?: "" }
-            Result.success(combined)
+            val combined = (pRides + dRides).distinctBy { it.id }
+            dao.insertRides(combined)
         } catch (e: Exception) {
-            Log.e(TAG, "getRideHistory failed, falling back to simulated data", e)
-            val filteredSimulated = simulatedRideRequests.filter {
-                it.passengerId == userId || it.acceptedDriverId == userId
-            }.sortedByDescending { it.createdAt ?: "" }
-            Result.success(filteredSimulated)
+            Log.e(TAG, "syncRideHistory failed", e)
         }
     }
 
@@ -800,6 +849,19 @@ object TarikiRepository {
             }
         } catch (e: Exception) {
             Log.e(TAG, "loginWithGoogle error", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getLatestUpdate(): Result<AppUpdate?> = withContext(Dispatchers.IO) {
+        try {
+            val update = supabase.postgrest.from("app_updates").select {
+                order("version_code", order = Order.DESCENDING)
+                limit(1)
+            }.decodeSingleOrNull<AppUpdate>()
+            Result.success(update)
+        } catch (e: Exception) {
+            Log.e(TAG, "getLatestUpdate failed", e)
             Result.failure(e)
         }
     }

@@ -1,10 +1,14 @@
 package com.example.data.models
 
+import androidx.room.Entity
+import androidx.room.PrimaryKey
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+@Entity(tableName = "users")
 @Serializable
 data class User(
+    @PrimaryKey
     @SerialName("id") val id: String,
     @SerialName("phone") val phone: String,
     @SerialName("full_name") val fullName: String? = null,
@@ -25,9 +29,11 @@ data class User(
     @SerialName("is_google_linked") val isGoogleLinked: Boolean? = false
 )
 
+@Entity(tableName = "driver_profiles")
 @Serializable
 data class DriverProfile(
-    @SerialName("id") val id: String? = null,
+    @PrimaryKey
+    @SerialName("id") val id: String = "", // Room needs a non-null key
     @SerialName("user_id") val userId: String,
     @SerialName("car_brand") val carBrand: String,
     @SerialName("car_model") val carModel: String,
@@ -42,9 +48,11 @@ data class DriverProfile(
     @SerialName("last_location_update") val lastLocationUpdate: String? = null
 )
 
+@Entity(tableName = "ride_requests")
 @Serializable
 data class RideRequest(
-    @SerialName("id") val id: String? = null,
+    @PrimaryKey
+    @SerialName("id") val id: String = "",
     @SerialName("passenger_id") val passengerId: String,
     @SerialName("pickup_lat") val pickupLat: Double,
     @SerialName("pickup_lng") val pickupLng: Double,
@@ -64,9 +72,11 @@ data class RideRequest(
     @SerialName("created_at") val createdAt: String? = null
 )
 
+@Entity(tableName = "driver_offers")
 @Serializable
 data class DriverOffer(
-    @SerialName("id") val id: String? = null,
+    @PrimaryKey
+    @SerialName("id") val id: String = "",
     @SerialName("ride_request_id") val rideRequestId: String,
     @SerialName("driver_id") val driverId: String,
     @SerialName("offered_price") val offeredPrice: Int,
@@ -90,12 +100,25 @@ data class ActiveRide(
     @SerialName("created_at") val createdAt: String? = null
 )
 
+@Entity(tableName = "commission_payments")
 @Serializable
 data class CommissionPayment(
-    @SerialName("id") val id: String? = null,
+    @PrimaryKey
+    @SerialName("id") val id: String = "",
     @SerialName("driver_id") val driverId: String,
     @SerialName("amount") val amount: Int,
     @SerialName("receipt_url") val receiptUrl: String,
     @SerialName("status") val status: String = "pending",
+    @SerialName("created_at") val createdAt: String? = null
+)
+
+@Serializable
+data class AppUpdate(
+    @SerialName("id") val id: Int? = null,
+    @SerialName("version_code") val versionCode: Int,
+    @SerialName("version_name") val versionName: String,
+    @SerialName("update_url") val updateUrl: String,
+    @SerialName("is_mandatory") val isMandatory: Boolean? = false,
+    @SerialName("release_notes") val releaseNotes: String? = null,
     @SerialName("created_at") val createdAt: String? = null
 )
