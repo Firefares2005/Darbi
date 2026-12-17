@@ -25,6 +25,44 @@ jobs:
           distribution: 'zulu'
           cache: 'gradle'
 
+      - name: Setup google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ ! -f app/google-services.json ]; then
+            echo '{
+              "project_info": {
+                "project_number": "123456789012",
+                "project_id": "dummy-project",
+                "storage_bucket": "dummy-project.appspot.com"
+              },
+              "client": [
+                {
+                  "client_info": {
+                    "mobilesdk_app_id": "1:123456789012:android:1234567890abcdef",
+                    "android_client_info": {
+                      "package_name": "com.aistudio.tariki.pvgjdw"
+                    }
+                  },
+                  "oauth_client": [],
+                  "api_key": [
+                    {
+                      "current_key": "AIzaSyDummyApiKeyForBuild1234567890"
+                    }
+                  ],
+                  "services": {
+                    "appinvite_service": {
+                      "other_platform_oauth_client": []
+                    }
+                  }
+                }
+              ],
+              "configuration_version": "1"
+            }' > app/google-services.json
+          fi
+
       - name: Make gradlew executable
         run: chmod +x gradlew
 
