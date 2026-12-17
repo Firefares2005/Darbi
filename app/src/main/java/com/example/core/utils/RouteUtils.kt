@@ -1,5 +1,6 @@
 package com.example.core.utils
 
+import com.example.core.config.AppKeys
 import com.google.android.gms.maps.model.LatLng
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -89,7 +90,6 @@ object RouteUtils {
                             val lat = obj.optDouble("lat", 0.0)
                             val lon = obj.optDouble("lon", 0.0)
                             if (displayName.isNotEmpty() && lat != 0.0 && lon != 0.0) {
-                                // Trim display name up to 3 segments for visual clarity in chips
                                 val segments = displayName.split(",")
                                 val shortName = if (segments.size > 2) {
                                     "${segments[0].trim()}, ${segments[1].trim()}"
@@ -110,14 +110,45 @@ object RouteUtils {
 
     suspend fun fetchRoute(startLat: Double, startLng: Double, endLat: Double, endLng: Double): List<LatLng> {
         return withContext(Dispatchers.IO) {
+            // Strategy 1: Google Directions API if key is available
+            val apiKey = AppKeys.GOOGLE_MAPS_API_KEY
+            if (apiKey.isNotBlank() && apiKey != "YOUR_GOOGLE_MAPS_API_KEY") {
+                try {
+                    val googleUrl = "https://maps.googleapis.com/maps/api/directions/json?origin=$startLat,$startLng&destination=$endLat,$endLng&mode=driving&key=$apiKey"
+                    val connection = URL(googleUrl).openConnection() as HttpURLConnection
+                    connection.connectTimeout = 4000
+                    connection.readTimeout = 4000
+                    if (connection.responseCode == HttpURLConnection.HTTP_OK) {
+                        val reader = BufferedReader(InputStreamReader(connection.inputStream))
+                        val response = reader.readText()
+                        reader.close()
+
+                        val json = JSONObject(response)
+                        if (json.optString("status") == "OK") {
+                            val routes = json.optJSONArray("routes")
+                            if (routes != null && routes.length() > 0) {
+                                val polylineObj = routes.getJSONObject(0).optJSONObject("overview_polyline")
+                                val points = polylineObj?.optString("points")
+                                if (!points.isNullOrBlank()) {
+                                    val decoded = decodePolyline(points)
+                                    if (decoded.isNotEmpty()) return@withContext decoded
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    // Fall back to OSRM
+                }
+            }
+
+            // Strategy 2: OSRM Primary Server
             try {
-                val urlString = "https://router.project-osrm.org/route/v1/driving/$startLng,$startLat;$endLng,$endLat?overview=full&geometries=polyline"
-                val url = URL(urlString)
-                val connection = url.openConnection() as HttpURLConnection
+                val urlString = "https://router.project-osrm.org/route/v1/driving/$startLng,$startLat;$endLng,$endLat?overview=full&geometries=polyline&steps=true"
+                val connection = URL(urlString).openConnection() as HttpURLConnection
                 connection.requestMethod = "GET"
                 connection.setRequestProperty("User-Agent", "TarikiApp/1.0")
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
+                connection.connectTimeout = 4000
+                connection.readTimeout = 4000
 
                 if (connection.responseCode == HttpURLConnection.HTTP_OK) {
                     val reader = BufferedReader(InputStreamReader(connection.inputStream))
@@ -129,15 +160,40 @@ object RouteUtils {
                     if (routes != null && routes.length() > 0) {
                         val geometry = routes.getJSONObject(0).getString("geometry")
                         val decoded = decodePolyline(geometry)
-                        if (decoded.isNotEmpty()) {
-                            return@withContext decoded
-                        }
+                        if (decoded.isNotEmpty()) return@withContext decoded
                     }
                 }
             } catch (e: Exception) {
-                // Ignore failure
+                // Try mirror
             }
-            // Fallback to direct path between pickup and destination if OSRM is blocked or unavailable
+
+            // Strategy 3: OpenStreetMap Germany OSRM Mirror
+            try {
+                val urlString = "https://routing.openstreetmap.de/routed-car/route/v1/driving/$startLng,$startLat;$endLng,$endLat?overview=full&geometries=polyline"
+                val connection = URL(urlString).openConnection() as HttpURLConnection
+                connection.requestMethod = "GET"
+                connection.setRequestProperty("User-Agent", "TarikiApp/1.0")
+                connection.connectTimeout = 4000
+                connection.readTimeout = 4000
+
+                if (connection.responseCode == HttpURLConnection.HTTP_OK) {
+                    val reader = BufferedReader(InputStreamReader(connection.inputStream))
+                    val response = reader.readText()
+                    reader.close()
+
+                    val json = JSONObject(response)
+                    val routes = json.optJSONArray("routes")
+                    if (routes != null && routes.length() > 0) {
+                        val geometry = routes.getJSONObject(0).getString("geometry")
+                        val decoded = decodePolyline(geometry)
+                        if (decoded.isNotEmpty()) return@withContext decoded
+                    }
+                }
+            } catch (e: Exception) {
+                // Ignore
+            }
+
+            // Fallback to direct path between pickup and destination
             listOf(LatLng(startLat, startLng), LatLng(endLat, endLng))
         }
     }

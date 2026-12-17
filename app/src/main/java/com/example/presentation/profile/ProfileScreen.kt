@@ -42,6 +42,7 @@ fun ProfileScreen(
     onNavigateToCommission: (Int, String) -> Unit,
     onNavigateToLanguage: () -> Unit,
     onNavigateToSecurity: () -> Unit,
+    onNavigateToDriverDocuments: () -> Unit = {},
     currentLanguageCode: String
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -51,17 +52,30 @@ fun ProfileScreen(
     var avatarUrl by remember { mutableStateOf("") }
     var commissionDue by remember { mutableStateOf(0) }
     var userId by remember { mutableStateOf("") }
+    var verificationStatus by remember { mutableStateOf("pending") }
+    var isVerified by remember { mutableStateOf(false) }
     
     val isDarkState = SessionManager.isDarkMode().collectAsState(initial = false)
     val isDark = isDarkState.value
 
-    LaunchedEffect(userId) {
+    LaunchedEffect(userId, userType) {
         if (userId.isNotEmpty()) {
             TarikiRepository.getUserFlow(userId).collect { user ->
                 if (user != null) {
                     name = user.fullName ?: ""
                     avatarUrl = user.profilePhotoUrl ?: ""
                     commissionDue = user.commissionDue ?: 0
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(userId, userType) {
+        if (userId.isNotEmpty() && userType == "driver") {
+            TarikiRepository.getDriverProfileFlow(userId).collect { profile ->
+                if (profile != null) {
+                    verificationStatus = profile.verificationStatus ?: "pending"
+                    isVerified = profile.verificationStatus == "approved"
                 }
             }
         }
@@ -133,12 +147,23 @@ fun ProfileScreen(
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = name,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = name,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        if (isVerified) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Default.Verified,
+                                contentDescription = "Verified Driver",
+                                tint = Color(0xFF1DA1F2),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = phone,
                         fontSize = 16.sp,
@@ -153,6 +178,17 @@ fun ProfileScreen(
             item {
                 SettingsGroup {
                     if (userType == "driver") {
+                        SettingsItem(
+                            icon = Icons.Default.Badge,
+                            title = stringResource(R.string.documents),
+                            subtitle = when (verificationStatus) {
+                                "approved" -> "حسابك موثق ✓"
+                                "rejected" -> "تم رفض الوثائق ❌"
+                                else -> "وثائقك قيد المراجعة ⏳"
+                            },
+                            onClick = onNavigateToDriverDocuments
+                        )
+                        SettingsDivider()
                         SettingsItem(
                             icon = Icons.Default.AccountBalanceWallet,
                             title = stringResource(R.string.commission_payment),

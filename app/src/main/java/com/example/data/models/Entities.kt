@@ -26,7 +26,8 @@ data class User(
     @SerialName("pin_code") val pinCode: String? = null,
     @SerialName("google_email") val googleEmail: String? = null,
     @SerialName("google_avatar_url") val googleAvatarUrl: String? = null,
-    @SerialName("is_google_linked") val isGoogleLinked: Boolean? = false
+    @SerialName("is_google_linked") val isGoogleLinked: Boolean? = false,
+    @SerialName("is_biometric_enabled") val isBiometricEnabled: Boolean? = false
 )
 
 @Entity(tableName = "driver_profiles")
@@ -45,7 +46,9 @@ data class DriverProfile(
     @SerialName("is_online") val isOnline: Boolean = false,
     @SerialName("current_lat") val currentLat: Double? = null,
     @SerialName("current_lng") val currentLng: Double? = null,
-    @SerialName("last_location_update") val lastLocationUpdate: String? = null
+    @SerialName("last_location_update") val lastLocationUpdate: String? = null,
+    @SerialName("verification_status") val verificationStatus: String? = "pending",
+    @SerialName("rejection_reason") val rejectionReason: String? = null
 )
 
 @Entity(tableName = "ride_requests")

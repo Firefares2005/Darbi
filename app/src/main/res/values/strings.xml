@@ -123,4 +123,14 @@
     <string name="update_btn">Update Now</string>
     <string name="account_blocked_title">Account Blocked</string>
     <string name="account_blocked_msg">Your account has been deactivated. Please contact support for more information.</string>
+    <string name="verification">Verification</string>
+    <string name="enter_otp_sent_to">Enter the code sent to %s</string>
+    <string name="verify_btn">Verify</string>
+
+    <!-- Google Account Setup -->
+    <string name="secure_account_title">Account Security</string>
+    <string name="secure_account_desc">Linking a Google account helps protect your account and recover it easily in case you change or lose your phone.</string>
+    <string name="skip">Skip</string>
+    <string name="link_google_btn">Link with Google</string>
+    <string name="google_link_success">Google account linked successfully ✅</string>
 </resources>

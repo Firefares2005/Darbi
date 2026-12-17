@@ -69,6 +69,7 @@ fun DriverHomeScreen(
     var driverRating by remember { mutableStateOf("5.0") }
     var driverId by remember { mutableStateOf("") }
     var driverAvatar by remember { mutableStateOf("") }
+    var isVerified by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val fusedLocationClient = remember { com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context) }
@@ -231,6 +232,14 @@ fun DriverHomeScreen(
                 }
             }
 
+            coroutineScope.launch {
+                TarikiRepository.getDriverProfileFlow(driverId).collect { profile ->
+                    if (profile != null) {
+                        isVerified = profile.verificationStatus == "approved"
+                    }
+                }
+            }
+
             val activeReq = TarikiRepository.getActiveRideRequestForDriver(driverId)
             if (activeReq != null) {
                 flowState = when (activeReq.status) {
@@ -263,14 +272,18 @@ fun DriverHomeScreen(
         }
     }
 
-    LaunchedEffect(flowState) {
+    LaunchedEffect(flowState, isVerified) {
         while (flowState is DriverFlowState.IdleOnline) {
-            TarikiRepository.getAvailableRideRequests(
-                driverLat = driverLat,
-                driverLng = driverLng,
-                radiusKm = 2.0
-            ).onSuccess { requests ->
-                availableRides = requests
+            if (isVerified) {
+                TarikiRepository.getAvailableRideRequests(
+                    driverLat = driverLat,
+                    driverLng = driverLng,
+                    radiusKm = 2.0
+                ).onSuccess { requests ->
+                    availableRides = requests
+                }
+            } else {
+                availableRides = emptyList()
             }
             delay(5000)
         }
@@ -348,12 +361,23 @@ fun DriverHomeScreen(
                             }
                             Spacer(Modifier.width(10.dp))
                             Column {
-                                Text(
-                                    text = driverName.ifEmpty { stringResource(R.string.driver) },
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = driverName.ifEmpty { stringResource(R.string.driver) },
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    if (isVerified) {
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Verified,
+                                            contentDescription = "Verified Driver",
+                                            tint = Color(0xFF1DA1F2),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -469,9 +493,13 @@ fun DriverHomeScreen(
                         is DriverFlowState.IdleOnline -> {
                             DriverIdleOnlineBottomCard(
                                 rides = availableRides,
+                                isVerified = isVerified,
                                 onSelect = { request ->
                                     activeOfferPrice = request.passengerProposedPrice
                                     flowState = DriverFlowState.NegotiationOffer(request)
+                                },
+                                onNavigateToDocuments = {
+                                    onNavigateToProfile()
                                 }
                             )
                         }
@@ -595,7 +623,9 @@ fun DriverOfflineBottomCard() {
 @Composable
 fun DriverIdleOnlineBottomCard(
     rides: List<RideRequest>,
-    onSelect: (RideRequest) -> Unit
+    isVerified: Boolean = true,
+    onSelect: (RideRequest) -> Unit,
+    onNavigateToDocuments: () -> Unit = {}
 ) {
     Card(
         modifier = Modifier
@@ -610,16 +640,87 @@ fun DriverIdleOnlineBottomCard(
                 .fillMaxWidth()
                 .padding(20.dp)
         ) {
-            Text(
-                text = stringResource(R.string.online) + " 🟢",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.online) + " 🟢",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                if (!isVerified) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFFFF3E0),
+                        border = BorderStroke(1.dp, Color(0xFFFFB74D))
+                    ) {
+                        Text(
+                            text = "قيد التوثيق ⏳",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFE65100),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
 
             Spacer(Modifier.height(12.dp))
 
-            if (rides.isEmpty()) {
+            if (!isVerified) {
+                // Pending Verification Notice Card
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.HourglassTop,
+                            contentDescription = "Pending Verification",
+                            tint = Color(0xFFF57C00),
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "حسابك قيد المراجعة والتأكيد ⏳",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "عذراً، لا يمكنك رؤية أو استقبال طلبات الرحلات حتى يتم مراجعة وتأكيد وثائقك من قبل إدارة طريقي.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 18.sp
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = onNavigateToDocuments,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Description,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(text = "مراجعة / رفع الوثائق 📄", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else if (rides.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -627,7 +728,7 @@ fun DriverIdleOnlineBottomCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = stringResource(R.string.searching_drivers),
+                        text = "في انتظار طلبات الركاب بالقرب منك...",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 14.sp
                     )

@@ -8,10 +8,12 @@ import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.example.core.config.SessionManager
 import com.example.data.repository.TarikiRepository
+import com.google.firebase.FirebaseApp
 
 class TarikiApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        FirebaseApp.initializeApp(this)
         SessionManager.init(this)
         TarikiRepository.init(this)
     }

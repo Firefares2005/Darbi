@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-
+    <!-- Base application theme -->
     <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+
+    <!-- Splash screen theme -->
+    <style name="Theme.App.Starting" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_screen</item>
+        <!-- For modern Android 12+ Splash Screen support if needed later -->
+        <!-- <item name="windowSplashScreenBackground">#FDF5E6</item> -->
+        <!-- <item name="windowSplashScreenAnimatedIcon">@drawable/app_logo</item> -->
+    </style>
 </resources>

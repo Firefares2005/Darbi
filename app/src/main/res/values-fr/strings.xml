@@ -123,4 +123,14 @@
     <string name="update_btn">Mettre à jour maintenant</string>
     <string name="account_blocked_title">Compte bloqué</string>
     <string name="account_blocked_msg">Votre compte a été désactivé. Veuillez contacter le support pour plus d\'informations.</string>
+    <string name="verification">Vérification</string>
+    <string name="enter_otp_sent_to">Entrez le code envoyé au %s</string>
+    <string name="verify_btn">Vérifier</string>
+
+    <!-- Google Account Setup -->
+    <string name="secure_account_title">Sécuriser le compte</string>
+    <string name="secure_account_desc">Lier un compte Google permet de protéger votre compte et de le récupérer facilement.</string>
+    <string name="skip">Passer</string>
+    <string name="link_google_btn">Lier avec Google</string>
+    <string name="google_link_success">Compte Google lié avec succès ✅</string>
 </resources>

@@ -33,6 +33,7 @@ import com.example.data.models.AppUpdate
 import com.example.data.repository.TarikiRepository
 import com.example.ui.theme.TarikiTheme
 import com.example.presentation.auth.PhoneNumberScreen
+import com.example.presentation.auth.UserVerificationScreen
 import com.example.presentation.driver.DriverHomeScreen
 import com.example.presentation.passenger.PassengerHomeScreen
 import com.example.presentation.profile.CommissionPaymentScreen
@@ -41,6 +42,8 @@ import com.example.presentation.profile.ProfileScreen
 import com.example.presentation.profile.RideHistoryScreen
 import com.example.presentation.profile.SecurityPrivacyScreen
 import com.example.presentation.setup.DriverCarSetupScreen
+import com.example.presentation.setup.GoogleSetupScreen
+import com.example.presentation.setup.PinBiometricSetupScreen
 import com.example.presentation.setup.ProfileSetupScreen
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -50,6 +53,7 @@ fun TarikiNavGraph() {
     val context = LocalContext.current
     val navController = rememberNavController()
     val coroutineScope = rememberCoroutineScope()
+    val authViewModel: com.example.presentation.auth.AuthViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     
     // Track runtime language code state
     var currentLanguageCode by remember { 
@@ -94,8 +98,13 @@ fun TarikiNavGraph() {
                     }
 
                     startDestination = "home/$phone/$userType"
+                    navController.navigate("home/$phone/$userType") {
+                        popUpTo(0) { inclusive = true }
+                    }
                 }
+            }
 
+            LaunchedEffect(Unit) {
                 // Check for updates
                 TarikiRepository.getLatestUpdate().onSuccess { update ->
                     android.util.Log.d("TarikiUpdate", "Latest update from DB: $update")
@@ -205,14 +214,34 @@ fun TarikiNavGraph() {
                         currentLanguageCode = currentLanguageCode,
                         onLanguageSelected = { nextLang ->
                             LanguageUtils.saveLanguage(context, nextLang)
-                            // Recreate activity to force resource reload
                             (context as? Activity)?.recreate()
                         },
                         onNavigateToProfile = { phone, userType ->
                             navController.navigate("profile_setup/$phone/$userType")
                         },
                         onNavigateToHome = { phone, userType ->
-                            navController.navigate("home/$phone/$userType") {
+                            navController.navigate("login_verification/$phone/$userType")
+                        },
+                        authViewModel = authViewModel
+                    )
+                }
+
+                composable(
+                    route = "login_verification/{phone}/{userType}",
+                    arguments = listOf(
+                        navArgument("phone") { type = NavType.StringType },
+                        navArgument("userType") { type = NavType.StringType }
+                    )
+                ) { backStackEntry ->
+                    val phone = backStackEntry.arguments?.getString("phone") ?: ""
+                    val userType = backStackEntry.arguments?.getString("userType") ?: "passenger"
+
+                    UserVerificationScreen(
+                        phone = phone,
+                        userType = userType,
+                        onBack = { navController.navigateUp() },
+                        onSuccess = { p, u ->
+                            navController.navigate("home/$p/$u") {
                                 popUpTo("phone_number") { inclusive = true }
                             }
                         }
@@ -232,12 +261,54 @@ fun TarikiNavGraph() {
                         phone = phone,
                         userType = userType,
                         onNavigateToHome = { p, u ->
-                            navController.navigate("home/$p/$u") {
-                                popUpTo("phone_number") { inclusive = true }
-                            }
+                            navController.navigate("google_setup/$p/$u")
                         },
                         onNavigateToCarSetup = { p ->
-                            navController.navigate("car_setup/$p")
+                            navController.navigate("google_setup/$p/driver")
+                        }
+                    )
+                }
+
+                composable(
+                    route = "google_setup/{phone}/{userType}",
+                    arguments = listOf(
+                        navArgument("phone") { type = NavType.StringType },
+                        navArgument("userType") { type = NavType.StringType }
+                    )
+                ) { backStackEntry ->
+                    val phone = backStackEntry.arguments?.getString("phone") ?: ""
+                    val userType = backStackEntry.arguments?.getString("userType") ?: "passenger"
+
+                    GoogleSetupScreen(
+                        phone = phone,
+                        userType = userType,
+                        onComplete = {
+                            navController.navigate("pin_biometric_setup/$phone/$userType")
+                        }
+                    )
+                }
+
+                composable(
+                    route = "pin_biometric_setup/{phone}/{userType}",
+                    arguments = listOf(
+                        navArgument("phone") { type = NavType.StringType },
+                        navArgument("userType") { type = NavType.StringType }
+                    )
+                ) { backStackEntry ->
+                    val phone = backStackEntry.arguments?.getString("phone") ?: ""
+                    val userType = backStackEntry.arguments?.getString("userType") ?: "passenger"
+
+                    PinBiometricSetupScreen(
+                        phone = phone,
+                        userType = userType,
+                        onComplete = {
+                            if (userType == "driver") {
+                                navController.navigate("car_setup/$phone")
+                            } else {
+                                navController.navigate("home/$phone/$userType") {
+                                    popUpTo("phone_number") { inclusive = true }
+                                }
+                            }
                         }
                     )
                 }
@@ -316,13 +387,34 @@ fun TarikiNavGraph() {
                         onNavigateToSecurity = {
                             navController.navigate("security_privacy")
                         },
+                        onNavigateToDriverDocuments = {
+                            navController.navigate("driver_documents")
+                        },
                         currentLanguageCode = currentLanguageCode
+                    )
+                }
+
+                composable("driver_documents") {
+                    var userId by remember { mutableStateOf("") }
+                    var phone by remember { mutableStateOf("") }
+                    LaunchedEffect(Unit) {
+                        val details = SessionManager.getUserDetails()
+                        userId = details["id"] ?: ""
+                        phone = details["phone"] ?: ""
+                    }
+                    com.example.presentation.profile.DriverDocumentsScreen(
+                        userId = userId,
+                        phone = phone,
+                        onBack = { navController.navigateUp() }
                     )
                 }
 
                 composable("security_privacy") {
                     SecurityPrivacyScreen(
-                        onBack = { navController.navigateUp() }
+                        onBack = { navController.navigateUp() },
+                        onNavigateToPinSetup = {
+                            navController.navigate("pin_biometric_setup/user/passenger")
+                        }
                     )
                 }
 
@@ -331,7 +423,6 @@ fun TarikiNavGraph() {
                         currentLanguageCode = currentLanguageCode,
                         onLanguageSelected = { nextLang ->
                             LanguageUtils.saveLanguage(context, nextLang)
-                            // Recreate activity to force resource reload
                             (context as? Activity)?.recreate()
                         },
                         onBack = {

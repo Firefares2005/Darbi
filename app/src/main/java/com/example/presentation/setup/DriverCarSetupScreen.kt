@@ -106,8 +106,12 @@ fun DriverCarSetupScreen(
         }
     }
 
+    val isCarUploaded = (carPhotoUri != null && carUploadSuccess) || !carPhotoUrl.isNullOrEmpty()
+    val isLicenseUploaded = (licensePhotoUri != null && licenseUploadSuccess) || !licensePhotoUrl.isNullOrEmpty()
+
     val canSave = carBrand.isNotBlank() && carModel.isNotBlank() && carYear.isNotBlank() &&
             carColor.isNotBlank() && licensePlate.isNotBlank() &&
+            isCarUploaded && isLicenseUploaded &&
             !isUploadingCar && !isUploadingLicense
 
     Scaffold(
@@ -196,13 +200,22 @@ fun DriverCarSetupScreen(
 
             AnimatedField(visible = visible, delay = 250) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = stringResource(R.string.documents),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        letterSpacing = 0.8.sp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.documents),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            letterSpacing = 0.8.sp
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "* (إجباري)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
 
                     Row(
@@ -243,57 +256,72 @@ fun DriverCarSetupScreen(
             AnimatedField(visible = visible, delay = 320) {
                 val buttonScale = remember { Animatable(1f) }
 
-                Button(
-                    onClick = {
-                        if (canSave) {
-                            coroutineScope.launch {
-                                buttonScale.animateTo(0.96f, spring())
-                                buttonScale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Button(
+                        onClick = {
+                            if (canSave) {
+                                coroutineScope.launch {
+                                    buttonScale.animateTo(0.96f, spring())
+                                    buttonScale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
 
-                                val details = SessionManager.getUser()
-                                val id = details?.first ?: "sim_user_1"
+                                    val details = SessionManager.getUser()
+                                    val id = details?.first ?: "sim_user_1"
 
-                                val profile = DriverProfile(
-                                    userId = id,
-                                    carBrand = carBrand,
-                                    carModel = carModel,
-                                    carYear = carYear.toIntOrNull() ?: 2020,
-                                    carColor = carColor,
-                                    licensePlate = licensePlate,
-                                    carPhotoUrl = carPhotoUrl,
-                                    licensePhotoUrl = licensePhotoUrl,
-                                    isOnline = true
-                                )
+                                    val profile = DriverProfile(
+                                        userId = id,
+                                        carBrand = carBrand,
+                                        carModel = carModel,
+                                        carYear = carYear.toIntOrNull() ?: 2020,
+                                        carColor = carColor,
+                                        licensePlate = licensePlate,
+                                        carPhotoUrl = carPhotoUrl,
+                                        licensePhotoUrl = licensePhotoUrl,
+                                        isOnline = true
+                                    )
 
-                                TarikiRepository.saveDriverProfile(profile).onSuccess {
-                                    onNavigateToHome(phone, "driver")
+                                    TarikiRepository.saveDriverProfile(profile).onSuccess {
+                                        onNavigateToHome(phone, "driver")
+                                    }
                                 }
                             }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .scale(buttonScale.value),
-                    enabled = canSave,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        disabledContainerColor = MaterialTheme.colorScheme.outline,
-                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(
-                        defaultElevation = 0.dp,
-                        pressedElevation = 0.dp
-                    )
-                ) {
-                    Text(
-                        text = stringResource(R.string.save),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
-                    )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .scale(buttonScale.value),
+                        enabled = canSave,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            disabledContainerColor = MaterialTheme.colorScheme.outline,
+                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(
+                            defaultElevation = 0.dp,
+                            pressedElevation = 0.dp
+                        )
+                    ) {
+                        Text(
+                            text = stringResource(R.string.save),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+
+                    if (!canSave && (!isCarUploaded || !isLicenseUploaded)) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "⚠️ يرجى رفع صورة السيارة ورخصة السياقة للمتابعة",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
 

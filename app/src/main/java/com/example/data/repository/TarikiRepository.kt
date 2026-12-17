@@ -6,6 +6,8 @@ import com.example.core.config.SupabaseConfig
 import com.example.core.utils.LocationUtils
 import com.example.data.local.TarikiDatabase
 import com.example.data.models.*
+import io.github.jan.supabase.gotrue.auth
+import io.github.jan.supabase.gotrue.providers.builtin.IDToken
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
@@ -164,23 +166,29 @@ object TarikiRepository {
 
     suspend fun saveDriverProfile(profile: DriverProfile): Result<DriverProfile> = withContext(Dispatchers.IO) {
         try {
+            val updatedProfile = profile.copy(verificationStatus = profile.verificationStatus ?: "pending")
             try {
-                supabase.postgrest.from("driver_profiles").insert(profile)
+                supabase.postgrest.from("driver_profiles").insert(updatedProfile)
             } catch (e: Exception) {
                 supabase.postgrest.from("driver_profiles").update(mapOf(
-                    "car_brand" to profile.carBrand,
-                    "car_model" to profile.carModel,
-                    "car_year" to profile.carYear,
-                    "car_color" to profile.carColor,
-                    "license_plate" to profile.licensePlate,
-                    "car_photo_url" to (profile.carPhotoUrl ?: ""),
-                    "license_photo_url" to (profile.licensePhotoUrl ?: "")
+                    "car_brand" to updatedProfile.carBrand,
+                    "car_model" to updatedProfile.carModel,
+                    "car_year" to updatedProfile.carYear,
+                    "car_color" to updatedProfile.carColor,
+                    "license_plate" to updatedProfile.licensePlate,
+                    "car_photo_url" to (updatedProfile.carPhotoUrl ?: ""),
+                    "license_photo_url" to (updatedProfile.licensePhotoUrl ?: ""),
+                    "verification_status" to (updatedProfile.verificationStatus ?: "pending"),
+                    "rejection_reason" to null
                 )) {
-                    filter { eq("user_id", profile.userId) }
+                    filter { eq("user_id", updatedProfile.userId) }
                 }
             }
-            simulatedDriverProfile = profile
-            Result.success(profile)
+            try {
+                dao.insertDriverProfile(updatedProfile)
+            } catch (_: Exception) {}
+            simulatedDriverProfile = updatedProfile
+            Result.success(updatedProfile)
         } catch (e: Exception) {
             Log.e(TAG, "saveDriverProfile error", e)
             simulatedDriverProfile = profile
@@ -778,6 +786,20 @@ object TarikiRepository {
         }
     }
 
+    suspend fun updateBiometric(userId: String, enabled: Boolean): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            supabase.postgrest.from("users").update(mapOf("is_biometric_enabled" to enabled)) {
+                filter { eq("id", userId) }
+            }
+            simulatedUser = simulatedUser?.copy(isBiometricEnabled = enabled)
+            Result.success(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "updateBiometric error", e)
+            simulatedUser = simulatedUser?.copy(isBiometricEnabled = enabled)
+            Result.success(true)
+        }
+    }
+
     suspend fun updateGoogleLink(userId: String, email: String, avatarUrl: String?): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
             supabase.postgrest.from("users").update(
@@ -849,6 +871,49 @@ object TarikiRepository {
             }
         } catch (e: Exception) {
             Log.e(TAG, "loginWithGoogle error", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loginWithFirebaseToken(idToken: String): Result<User> = withContext(Dispatchers.IO) {
+        try {
+            // 1. Sign in to Supabase using Firebase ID Token
+            supabase.auth.signInWith(IDToken) {
+                this.idToken = idToken
+            }
+
+            // 2. Get current Supabase User
+            val supaUser = supabase.auth.currentUserOrNull() ?: return@withContext Result.failure(Exception("Supabase session failed"))
+            val phone = supaUser.phone ?: ""
+            
+            // 3. Get or Create user in our custom 'users' table
+            val deviceId = "simulated_device_id" // Ideally passed from VM
+            
+            val response = supabase.postgrest.from("users").select {
+                filter { eq("id", supaUser.id) }
+            }.decodeSingleOrNull<User>()
+
+            if (response != null) {
+                if (response.isActive == false) return@withContext Result.failure(Exception("BANNED_USER"))
+                dao.insertUser(response)
+                Result.success(response)
+            } else {
+                val newUser = User(
+                    id = supaUser.id,
+                    phone = phone,
+                    userType = "passenger", // Default, can be updated later
+                    fullName = "",
+                    preferredLanguage = "ar",
+                    rating = 5.0,
+                    totalRides = 0,
+                    deviceId = deviceId
+                )
+                supabase.postgrest.from("users").insert(newUser)
+                dao.insertUser(newUser)
+                Result.success(newUser)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "loginWithFirebaseToken failed", e)
             Result.failure(e)
         }
     }

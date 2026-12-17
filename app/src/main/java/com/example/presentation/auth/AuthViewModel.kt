@@ -21,36 +21,31 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
-    /**
-     * Checks if the user exists with the entered phone number.
-     * Direct login - NO OTP/SMS.
-     */
-    fun loginOrRegister(
+    fun loginWithPhone(
         phone: String,
         userType: String,
-        onExistingUser: (User) -> Unit,
-        onNewUser: (User) -> Unit,
-        onError: (String) -> Unit
+        onNavigateToProfile: (phone: String, userType: String) -> Unit,
+        onNavigateToHome: (phone: String, userType: String) -> Unit
     ) {
         viewModelScope.launch {
             _isLoading.value = true
             _error.value = null
-            
+
             val deviceId = getDeviceId()
 
             TarikiRepository.loginOrRegister(phone, userType, deviceId)
                 .onSuccess { user ->
                     _isLoading.value = false
                     SessionManager.saveUser(user)
-                    
+
                     if (user.fullName.isNullOrBlank()) {
-                        onNewUser(user)
+                        onNavigateToProfile(user.phone, user.userType)
                     } else {
-                        onExistingUser(user)
+                        onNavigateToHome(user.phone, user.userType)
                     }
                 }
                 .onFailure { exception ->
-                    handleFailure(exception, onError)
+                    handleFailure(exception) { msg -> _error.value = msg }
                 }
         }
     }

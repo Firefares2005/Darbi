@@ -1,8 +1,13 @@
 package com.example.presentation.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,18 +20,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.utils.RouteUtils
 import com.example.ui.theme.TarikiColors
+import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.MapStyleOptions
-import com.google.maps.android.compose.GoogleMap
-import com.google.maps.android.compose.Marker
-import com.google.maps.android.compose.rememberCameraPositionState
-import com.google.maps.android.compose.rememberMarkerState
-import com.google.maps.android.compose.MapUiSettings
-import com.google.maps.android.compose.MapProperties
-import com.google.maps.android.compose.Polyline
-import com.example.core.utils.RouteUtils
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.maps.android.compose.*
 
 @Composable
 fun TarikiMapView(
@@ -48,7 +48,7 @@ fun TarikiMapView(
 
     val context = LocalContext.current
     
-    // Always use default Google Maps colors as requested by the user
+    // Default Google Maps styling
     val mapStyleOptions = remember { null }
 
     var routePoints by remember { mutableStateOf<List<LatLng>>(emptyList()) }
@@ -86,16 +86,17 @@ fun TarikiMapView(
 
     // Auto-center precisely when pickup changes (GPS position)
     LaunchedEffect(pickupLat, pickupLng) {
-        if (pickupLat != null && pickupLng != null) {
+        if (pickupLat != null && pickupLng != null && destLat == null) {
             cameraPositionState.animate(
-                com.google.android.gms.maps.CameraUpdateFactory.newLatLngZoom(
+                CameraUpdateFactory.newLatLngZoom(
                     LatLng(pickupLat, pickupLng), 15.5f
-                ), 1000
+                ), 800
             )
         }
     }
 
-    LaunchedEffect(cameraCenter, routePoints, driverRoutePoints, driverLat, driverLng, pickupLat, pickupLng, destLat, destLng) {
+    // Animate camera to fit full route cleanly
+    LaunchedEffect(routePoints, driverRoutePoints, pickupLat, pickupLng, destLat, destLng, driverLat, driverLng) {
         val boundsPoints = mutableListOf<LatLng>()
         if (pickupLat != null && pickupLng != null) boundsPoints.add(LatLng(pickupLat, pickupLng))
         if (destLat != null && destLng != null) boundsPoints.add(LatLng(destLat, destLng))
@@ -103,13 +104,14 @@ fun TarikiMapView(
         boundsPoints.addAll(routePoints)
         boundsPoints.addAll(driverRoutePoints)
 
-        if (boundsPoints.isNotEmpty()) {
+        if (boundsPoints.size >= 2) {
             try {
-                val builder = com.google.android.gms.maps.model.LatLngBounds.Builder()
+                val builder = LatLngBounds.Builder()
                 boundsPoints.forEach { builder.include(it) }
+                val bounds = builder.build()
                 cameraPositionState.animate(
-                    com.google.android.gms.maps.CameraUpdateFactory.newLatLngBounds(builder.build(), 120),
-                    1000
+                    CameraUpdateFactory.newLatLngBounds(bounds, 130),
+                    900
                 )
             } catch (_: Exception) {}
         }
@@ -125,6 +127,7 @@ fun TarikiMapView(
                 mapStyleOptions = mapStyleOptions
             )
         ) {
+            // Pickup Location Marker
             if (pickupLat != null && pickupLng != null) {
                 Marker(
                     state = rememberMarkerState(position = LatLng(pickupLat, pickupLng)),
@@ -133,22 +136,86 @@ fun TarikiMapView(
                 )
             }
 
+            // Destination Location Marker
             if (destLat != null && destLng != null) {
-                Marker(
+                MarkerComposable(
                     state = rememberMarkerState(position = LatLng(destLat, destLng)),
                     title = destinationAddress ?: stringResource(R.string.where_to),
-                    snippet = stringResource(R.string.enter_destination)
+                    snippet = stringResource(R.string.enter_destination),
+                    anchor = androidx.compose.ui.geometry.Offset(0.5f, 1.0f)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFE53935))
+                                .border(2.dp, Color.White, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Flag,
+                                    contentDescription = "Destination Flag",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = destinationAddress?.take(16) ?: stringResource(R.string.where_to),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFE53935))
+                                .border(1.dp, Color.White, CircleShape)
+                        )
+                    }
+                }
+            }
+
+            // Primary Trip Navigation Route (3D Layered High-Contrast Brown Polyline)
+            if (routePoints.isNotEmpty()) {
+                // Outer Casing/Shadow Polyline
+                Polyline(
+                    points = routePoints,
+                    color = Color(0xFF3E2723), // Dark espresso brown casing
+                    width = 20f
+                )
+                // Main Navigation Brown Polyline
+                Polyline(
+                    points = routePoints,
+                    color = Color(0xFF8B5E34), // Vibrant warm brown
+                    width = 14f
                 )
             }
 
-            if (routePoints.isNotEmpty()) {
-                Polyline(points = routePoints, color = TarikiColors.DarkCream, width = 12f)
-            }
-
+            // Driver-to-Pickup Route Line
             if (driverRoutePoints.isNotEmpty()) {
-                Polyline(points = driverRoutePoints, color = Color.Red.copy(alpha = 0.6f), width = 10f)
+                Polyline(
+                    points = driverRoutePoints,
+                    color = Color(0xFF7F1D1D),
+                    width = 16f
+                )
+                Polyline(
+                    points = driverRoutePoints,
+                    color = Color(0xFFEF4444), // High visibility red
+                    width = 10f
+                )
             }
 
+            // Driver Marker
             if (driverLat != null && driverLng != null) {
                 Marker(
                     state = rememberMarkerState(position = LatLng(driverLat, driverLng)),
@@ -156,14 +223,6 @@ fun TarikiMapView(
                     snippet = stringResource(R.string.driver_arriving)
                 )
             }
-
-            if (showDrivers && !isRTL(context)) {
-                // ... (existing logic for simulated drivers if any)
-            }
         }
     }
-}
-
-private fun isRTL(context: android.content.Context): Boolean {
-    return context.resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
 }

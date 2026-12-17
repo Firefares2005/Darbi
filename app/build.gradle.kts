@@ -2,6 +2,7 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
+  alias(libs.plugins.google.services)
   alias(libs.plugins.roborazzi)
   alias(libs.plugins.secrets)
   id("org.jetbrains.kotlin.plugin.serialization") version "2.2.10"
@@ -15,8 +16,8 @@ android {
     applicationId = "com.aistudio.tariki.pvgjdw"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.2"
+    versionCode = 6
+    versionName = "1.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = "YOUR_GOOGLE_MAPS_API_KEY"
@@ -34,6 +35,12 @@ android {
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
+    }
+  }
+
+  sourceSets {
+    getByName("main") {
+      resources.srcDirs("secrets")
     }
   }
 
@@ -62,7 +69,7 @@ android {
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
-  propertiesFileName = ".env"
+  propertiesFileName = "secrets/.env"
   defaultPropertiesFileName = ".env.example"
 }
 
@@ -114,7 +121,9 @@ dependencies {
   implementation(libs.play.services.auth)
   implementation(libs.google.places)
   implementation(libs.aws.s3)
+  implementation("com.google.firebase:firebase-auth-ktx:23.1.0")
   implementation("com.google.firebase:firebase-messaging:24.0.0")
+  implementation("androidx.biometric:biometric:1.1.0")
   implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
   testImplementation(libs.androidx.compose.ui.test.junit4)

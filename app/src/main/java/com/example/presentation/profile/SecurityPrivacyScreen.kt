@@ -1,33 +1,40 @@
 package com.example.presentation.profile
 
 import android.app.Activity
-import android.content.Intent
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.shape.CircleShape
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.config.AppKeys
 import com.example.core.config.SessionManager
+import com.example.core.config.SupabaseConfig
 import com.example.data.models.User
 import com.example.data.repository.TarikiRepository
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -36,18 +43,23 @@ import com.google.android.gms.common.api.ApiException
 import io.github.jan.supabase.gotrue.auth
 import io.github.jan.supabase.gotrue.providers.Google
 import io.github.jan.supabase.gotrue.providers.builtin.IDToken
-import com.example.core.config.SupabaseConfig
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SecurityPrivacyScreen(
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onNavigateToPinSetup: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var isLinking by remember { mutableStateOf(false) }
     var currentUser by remember { mutableStateOf<User?>(null) }
+
+    val biometricManager = remember { BiometricManager.from(context) }
+    val canUseBiometric = remember {
+        biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+    }
 
     LaunchedEffect(Unit) {
         val userDetails = SessionManager.getUserDetails()
@@ -59,27 +71,68 @@ fun SecurityPrivacyScreen(
         }
     }
 
+    fun verifyAndToggleBiometric(enable: Boolean) {
+        val userId = currentUser?.id ?: return
+        if (enable) {
+            val activity = context as? FragmentActivity
+            if (activity != null) {
+                val executor = ContextCompat.getMainExecutor(context)
+                val prompt = BiometricPrompt(activity, executor, object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        super.onAuthenticationSucceeded(result)
+                        coroutineScope.launch {
+                            TarikiRepository.updateBiometric(userId, true).onSuccess {
+                                currentUser = currentUser?.copy(isBiometricEnabled = true)
+                                Toast.makeText(context, "تم تفعيل البصمة بنجاح ✅", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        super.onAuthenticationError(errorCode, errString)
+                        Toast.makeText(context, "فشل تفعيل البصمة", Toast.LENGTH_SHORT).show()
+                    }
+                })
+
+                val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                    .setTitle("تأكيد البصمة")
+                    .setSubtitle("ضع إصبعك لتأكيد تفعيل الدخول بالبصمة")
+                    .setNegativeButtonText("إلغاء")
+                    .build()
+
+                prompt.authenticate(promptInfo)
+            }
+        } else {
+            coroutineScope.launch {
+                TarikiRepository.updateBiometric(userId, false).onSuccess {
+                    currentUser = currentUser?.copy(isBiometricEnabled = false)
+                    Toast.makeText(context, "تم إلغاء تفعيل البصمة", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     val googleSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        Log.d("SecurityPrivacy", "Google Sign-In result code: ${result.resultCode}")
         if (result.resultCode == Activity.RESULT_OK) {
             val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
             try {
                 val account = task.getResult(ApiException::class.java)
                 val idToken = account.idToken
-                Log.d("SecurityPrivacy", "Google Sign-In Success: email=${account.email}, idTokenPresent=${idToken != null}")
                 if (idToken != null) {
                     coroutineScope.launch {
                         try {
                             isLinking = true
-                            // 1. Supabase Auth Sign In (Optional, but keeps session sync)
-                            SupabaseConfig.client.auth.signInWith(IDToken) {
-                                this.idToken = idToken
-                                this.provider = Google
+                            try {
+                                SupabaseConfig.client.auth.signInWith(IDToken) {
+                                    this.idToken = idToken
+                                    this.provider = Google
+                                }
+                            } catch (e: Exception) {
+                                Log.w("SecurityPrivacy", "Supabase Google link warning", e)
                             }
 
-                            // 2. Link to our custom users table
                             val userDetails = SessionManager.getUserDetails()
                             val userId = userDetails["id"] ?: ""
                             if (userId.isNotEmpty()) {
@@ -87,7 +140,6 @@ fun SecurityPrivacyScreen(
                                 val avatarUrl = account.photoUrl?.toString()
                                 
                                 TarikiRepository.updateGoogleLink(userId, email, avatarUrl).onSuccess {
-                                    // Refresh local state
                                     TarikiRepository.getUserById(userId).onSuccess {
                                         currentUser = it
                                     }
@@ -95,8 +147,8 @@ fun SecurityPrivacyScreen(
                                 }
                             }
                         } catch (e: Exception) {
-                            Log.e("SecurityPrivacy", "Supabase Google link fail", e)
-                            Toast.makeText(context, "Link failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            Log.e("SecurityPrivacy", "Google link fail", e)
+                            Toast.makeText(context, "فشل الربط: ${e.message}", Toast.LENGTH_LONG).show()
                         } finally {
                             isLinking = false
                         }
@@ -104,7 +156,7 @@ fun SecurityPrivacyScreen(
                 }
             } catch (e: ApiException) {
                 Log.e("SecurityPrivacy", "Google sign in fail", e)
-                Toast.makeText(context, "Google Sign-In failed", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "فشل تسجيل الدخول بـ Google", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -130,16 +182,16 @@ fun SecurityPrivacyScreen(
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(16.dp))
             
             Icon(
                 imageVector = Icons.Default.Security,
                 contentDescription = null,
-                modifier = Modifier.size(80.dp),
+                modifier = Modifier.size(64.dp),
                 tint = MaterialTheme.colorScheme.primary
             )
             
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(12.dp))
             
             Text(
                 text = stringResource(R.string.security_privacy),
@@ -148,13 +200,14 @@ fun SecurityPrivacyScreen(
                 color = MaterialTheme.colorScheme.onBackground
             )
             
-            Spacer(Modifier.height(48.dp))
+            Spacer(Modifier.height(28.dp))
 
+            // 1. Google Link Card / Button
             if (currentUser?.isGoogleLinked == true) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Row(
                         modifier = Modifier.padding(16.dp),
@@ -164,9 +217,9 @@ fun SecurityPrivacyScreen(
                             model = currentUser?.googleAvatarUrl,
                             contentDescription = null,
                             modifier = Modifier
-                                .size(50.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surface)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                         )
                         Spacer(Modifier.width(16.dp))
                         Column {
@@ -186,22 +239,19 @@ fun SecurityPrivacyScreen(
             } else {
                 Button(
                     onClick = {
-                        Log.d("SecurityPrivacy", "Google Link button clicked")
                         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                             .requestIdToken(AppKeys.GOOGLE_WEB_CLIENT_ID)
                             .requestEmail()
                             .build()
                         val googleSignInClient = GoogleSignIn.getClient(context, gso)
                         
-                        // Force sign out first to ensure account picker shows up
                         googleSignInClient.signOut().addOnCompleteListener {
-                            Log.d("SecurityPrivacy", "Sign out complete, launching sign-in intent")
                             googleSignInLauncher.launch(googleSignInClient.signInIntent)
                         }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp),
+                        .height(52.dp),
                     shape = RoundedCornerShape(16.dp),
                     enabled = !isLinking
                 ) {
@@ -209,6 +259,98 @@ fun SecurityPrivacyScreen(
                         CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
                     } else {
                         Text(stringResource(R.string.link_google), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // 2. PIN Code Card / Management
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onNavigateToPinSetup() },
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = "رمز الـ PIN",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (!currentUser?.pinCode.isNullOrBlank()) "مفعل (اضغط للتغيير)" else "غير مفعل (اضغط للإنشاء)",
+                                fontSize = 13.sp,
+                                color = if (!currentUser?.pinCode.isNullOrBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Icon(
+                        imageVector = Icons.Default.ChevronLeft,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // 3. Biometric Fingerprint Toggle
+            if (canUseBiometric) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Fingerprint,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column {
+                                Text(
+                                    text = "الدخول ببصمة الإصبع",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (currentUser?.isBiometricEnabled == true) "مفعل" else "غير مفعل",
+                                    fontSize = 13.sp,
+                                    color = if (currentUser?.isBiometricEnabled == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Switch(
+                            checked = currentUser?.isBiometricEnabled == true,
+                            onCheckedChange = { verifyAndToggleBiometric(it) }
+                        )
                     }
                 }
             }

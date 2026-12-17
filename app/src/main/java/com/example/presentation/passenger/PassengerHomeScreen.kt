@@ -400,95 +400,88 @@ fun PassengerHomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                val isWaiting = flowState is PassengerFlowState.WaitingForOffers
-                val isAccepted = flowState is PassengerFlowState.RideAccepted || flowState is PassengerFlowState.ActiveRide
-                
-                TarikiMapView(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(16.dp),
-                    pickupLat = pickupLat,
-                    pickupLng = pickupLng,
-                    destLat = if (destinationAddress.isNotBlank()) destinationLat else null,
-                    destLng = if (destinationAddress.isNotBlank()) destinationLng else null,
-                    pickupAddress = pickupAddress,
-                    destinationAddress = if (destinationAddress.isNotBlank()) destinationAddress else null,
-                    showDrivers = isWaiting || isAccepted,
-                    hasLocationPermission = hasLocationPermission,
-                    driverLat = driverLatState,
-                    driverLng = driverLngState
+            if (flowState is PassengerFlowState.EnterLocations) {
+                SetDestinationScreen(
+                    initialPickupAddress = pickupAddress,
+                    onBack = { flowState = PassengerFlowState.Idle },
+                    onDestinationSelected = { name, lat, lng ->
+                        destinationAddress = name
+                        destinationLat = lat
+                        destinationLng = lng
+                        val exactDist = LocationUtils.calculateDistanceKm(pickupLat, pickupLng, lat, lng)
+                        val calcDist = Math.round(exactDist * 10.0) / 10.0
+                        distanceKm = if (calcDist <= 0.1) Math.round((3.0 + (Math.random() * 8.0)) * 10.0) / 10.0 else calcDist
+                        proposedPrice = LocationUtils.getSuggestedPrice(distanceKm)
+                        flowState = PassengerFlowState.ProposePrice
+                    }
                 )
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    val isWaiting = flowState is PassengerFlowState.WaitingForOffers
+                    val isAccepted = flowState is PassengerFlowState.RideAccepted || flowState is PassengerFlowState.ActiveRide
+                    
+                    TarikiMapView(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 180.dp)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        pickupLat = pickupLat,
+                        pickupLng = pickupLng,
+                        destLat = if (destinationAddress.isNotBlank()) destinationLat else null,
+                        destLng = if (destinationAddress.isNotBlank()) destinationLng else null,
+                        pickupAddress = pickupAddress,
+                        destinationAddress = if (destinationAddress.isNotBlank()) destinationAddress else null,
+                        showDrivers = isWaiting || isAccepted,
+                        hasLocationPermission = hasLocationPermission,
+                        driverLat = driverLatState,
+                        driverLng = driverLngState
+                    )
 
-                AnimatedContent(
-                    targetState = flowState,
-                    transitionSpec = {
-                        slideInVertically { h -> h } + fadeIn() togetherWith slideOutVertically { h -> -h } + fadeOut()
-                    },
-                    label = "flowBottomContent"
-                ) { state ->
-                    when (state) {
-                        is PassengerFlowState.Idle -> {
-                            BottomIdleCard(onSearchClick = { flowState = PassengerFlowState.EnterLocations })
-                        }
-                        is PassengerFlowState.EnterLocations -> {
-                            BottomLocationsCard(
-                                pickup = pickupAddress,
-                                destination = destinationAddress,
-                                onPickupChange = { pickupAddress = it },
-                                onDestinationChange = { destinationAddress = it },
-                                onSuggestionSelect = { name, lat, lng ->
-                                    destinationAddress = name
-                                    destinationLat = lat
-                                    destinationLng = lng
-                                    val exactDist = LocationUtils.calculateDistanceKm(pickupLat, pickupLng, lat, lng)
-                                    distanceKm = Math.round(exactDist * 10.0) / 10.0
-                                    proposedPrice = LocationUtils.getSuggestedPrice(distanceKm)
-                                },
-                                onNext = {
-                                    if (destinationAddress.isNotBlank()) {
-                                        if (distanceKm <= 0.1 || destinationLat == 36.76) {
-                                            val randomDist = 3.0 + (Math.random() * 8.0)
-                                            distanceKm = Math.round(randomDist * 10.0) / 10.0
-                                            proposedPrice = LocationUtils.getSuggestedPrice(distanceKm)
+                    AnimatedContent(
+                        targetState = flowState,
+                        transitionSpec = {
+                            slideInVertically { h -> h } + fadeIn() togetherWith slideOutVertically { h -> -h } + fadeOut()
+                        },
+                        label = "flowBottomContent"
+                    ) { state ->
+                        when (state) {
+                            is PassengerFlowState.Idle -> {
+                                BottomIdleCard(onSearchClick = { flowState = PassengerFlowState.EnterLocations })
+                            }
+                            is PassengerFlowState.EnterLocations -> {
+                                // Full-screen SetDestinationScreen is handled above
+                            }
+                            is PassengerFlowState.ProposePrice -> {
+                                BottomPriceProposalCard(
+                                    suggestedPrice = LocationUtils.getSuggestedPrice(distanceKm),
+                                    selectionPrice = proposedPrice,
+                                    distance = distanceKm,
+                                    onPriceChange = { proposedPrice = it },
+                                    onSubmit = {
+                                        coroutineScope.launch {
+                                            val session = SessionManager.getUser()
+                                            val req = RideRequest(
+                                                passengerId = session?.first ?: "sim_pass",
+                                                pickupLat = pickupLat,
+                                                pickupLng = pickupLng,
+                                                pickupAddress = pickupAddress,
+                                                destinationLat = destinationLat,
+                                                destinationLng = destinationLng,
+                                                destinationAddress = destinationAddress,
+                                                passengerProposedPrice = proposedPrice,
+                                                distanceKm = distanceKm,
+                                                status = "searching"
+                                            )
+                                            TarikiRepository.createRideRequest(req).onSuccess { saved ->
+                                                driverOffers = emptyList()
+                                                flowState = PassengerFlowState.WaitingForOffers(saved)
+                                            }
                                         }
-                                        flowState = PassengerFlowState.ProposePrice
-                                    }
-                                },
-                                onBack = { flowState = PassengerFlowState.Idle }
-                            )
-                        }
-                        is PassengerFlowState.ProposePrice -> {
-                            BottomPriceProposalCard(
-                                suggestedPrice = LocationUtils.getSuggestedPrice(distanceKm),
-                                selectionPrice = proposedPrice,
-                                distance = distanceKm,
-                                onPriceChange = { proposedPrice = it },
-                                onSubmit = {
-                                    coroutineScope.launch {
-                                        val session = SessionManager.getUser()
-                                        val req = RideRequest(
-                                            passengerId = session?.first ?: "sim_pass",
-                                            pickupLat = pickupLat,
-                                            pickupLng = pickupLng,
-                                            pickupAddress = pickupAddress,
-                                            destinationLat = destinationLat,
-                                            destinationLng = destinationLng,
-                                            destinationAddress = destinationAddress,
-                                            passengerProposedPrice = proposedPrice,
-                                            distanceKm = distanceKm,
-                                            status = "searching"
-                                        )
-                                        TarikiRepository.createRideRequest(req).onSuccess { saved ->
-                                            driverOffers = emptyList()
-                                            flowState = PassengerFlowState.WaitingForOffers(saved)
-                                        }
-                                    }
-                                },
-                                onBack = { flowState = PassengerFlowState.EnterLocations }
-                            )
-                        }
-                        is PassengerFlowState.WaitingForOffers -> {
+                                    },
+                                    onBack = { flowState = PassengerFlowState.EnterLocations }
+                                )
+                            }
+                            is PassengerFlowState.WaitingForOffers -> {
                             BottomWaitingCard(
                                 priceProposed = proposedPrice,
                                 offers = driverOffers,
@@ -544,6 +537,7 @@ fun PassengerHomeScreen(
             }
         }
     }
+}
 }
 
 private fun passengerVibrate(context: Context) {
@@ -658,7 +652,8 @@ fun BottomLocationsCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp)
+            .heightIn(max = 420.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
             .imePadding(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -667,23 +662,23 @@ fun BottomLocationsCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp)
+                .padding(16.dp)
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = stringResource(R.string.set_trip),
-                    fontSize = 18.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             OutlinedTextField(
                 value = pickup,
@@ -691,7 +686,8 @@ fun BottomLocationsCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                label = { Text(stringResource(R.string.pickup_location)) },
+                label = { Text(stringResource(R.string.pickup_location), fontSize = 12.sp) },
+                singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -702,7 +698,7 @@ fun BottomLocationsCard(
                 )
             )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
 
             OutlinedTextField(
                 value = destination,
@@ -710,8 +706,9 @@ fun BottomLocationsCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 leadingIcon = { Icon(Icons.Default.PinDrop, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                label = { Text(stringResource(R.string.where_to)) },
-                placeholder = { Text(stringResource(R.string.enter_destination)) },
+                label = { Text(stringResource(R.string.where_to), fontSize = 12.sp) },
+                placeholder = { Text(stringResource(R.string.enter_destination), fontSize = 13.sp) },
+                singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -722,13 +719,13 @@ fun BottomLocationsCard(
                 )
             )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
 
             if (destination.isNotBlank() && geocoderSuggestions.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 200.dp)
+                        .heightIn(max = 140.dp)
                         .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
                         .verticalScroll(rememberScrollState())
                 ) {
@@ -740,19 +737,19 @@ fun BottomLocationsCard(
                                     onSuggestionSelect(name, lat, lng)
                                     geocoderSuggestions = emptyList()
                                 }
-                                .padding(vertical = 12.dp, horizontal = 16.dp),
+                                .padding(vertical = 10.dp, horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.LocationOn,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(20.dp)
                             )
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(10.dp))
                             Text(
                                 text = name,
-                                fontSize = 16.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,
@@ -764,7 +761,7 @@ fun BottomLocationsCard(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
 
             Button(
                 onClick = {
@@ -776,12 +773,11 @@ fun BottomLocationsCard(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-                    .height(56.dp),
+                    .height(50.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
             ) {
-                Text(text = stringResource(R.string.continue_btn), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+                Text(text = stringResource(R.string.continue_btn), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
             }
         }
     }

@@ -123,4 +123,14 @@
     <string name="update_btn">التحديث الآن</string>
     <string name="account_blocked_title">الحساب محظور</string>
     <string name="account_blocked_msg">تم إيقاف حسابك. يرجى التواصل مع الإدارة لمزيد من المعلومات.</string>
+    <string name="verification">التحقق</string>
+    <string name="enter_otp_sent_to">أدخل الرمز المرسل إلى %s</string>
+    <string name="verify_btn">تحقق</string>
+
+    <!-- Google Account Setup -->
+    <string name="secure_account_title">تأمين الحساب</string>
+    <string name="secure_account_desc">ربط حساب غوغل يساعد في حماية حسابك واسترجاعه بسهولة في حال تغيير الهاتف أو فقدانه.</string>
+    <string name="skip">تخطي</string>
+    <string name="link_google_btn">ربط باستخدام غوغل</string>
+    <string name="google_link_success">تم ربط حساب غوغل بنجاح ✅</string>
 </resources>
