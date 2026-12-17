@@ -10,39 +10,39 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 private val TarikiLightColorScheme = lightColorScheme(
-    primary = TarikiColors.DarkCream,
-    onPrimary = Color.White,
+    primary = TarikiColors.PastelYellow,
+    onPrimary = TarikiColors.Black,
     primaryContainer = TarikiColors.KeyCream,
-    onPrimaryContainer = Color(0xFF2D2924),
-    secondary = TarikiColors.DarkCream,
-    onSecondary = Color.White,
-    background = TarikiColors.Cream,
-    onBackground = TarikiColors.TextPrimary,
+    onPrimaryContainer = TarikiColors.Black,
+    secondary = TarikiColors.Black,
+    onSecondary = TarikiColors.White,
+    background = TarikiColors.White,
+    onBackground = TarikiColors.Black,
     surface = TarikiColors.White,
-    onSurface = TarikiColors.TextPrimary,
+    onSurface = TarikiColors.Black,
     surfaceVariant = TarikiColors.LightBeige,
     onSurfaceVariant = TarikiColors.TextMuted,
     outline = TarikiColors.Border,
     error = TarikiColors.Error,
-    onError = Color.White
+    onError = TarikiColors.White
 )
 
 private val TarikiDarkColorScheme = darkColorScheme(
-    primary = Color(0xFFD4B483),
-    onPrimary = Color(0xFF3E2D12),
-    primaryContainer = Color(0xFF5A462A),
-    onPrimaryContainer = Color(0xFFF5EBD8),
-    secondary = Color(0xFFD4B483),
-    onSecondary = Color(0xFF3E2D12),
+    primary = TarikiColors.PastelYellow,
+    onPrimary = TarikiColors.Black,
+    primaryContainer = Color(0xFF33301C),
+    onPrimaryContainer = TarikiColors.PastelYellow,
+    secondary = TarikiColors.White,
+    onSecondary = TarikiColors.Black,
     background = TarikiColors.BlackSurface,
-    onBackground = Color(0xFFEEE5D3),
-    surface = Color(0xFF1C1B17),
-    onSurface = Color(0xFFEEE5D3),
-    surfaceVariant = Color(0xFF4D4639),
-    onSurfaceVariant = Color(0xFFD0C5B4),
-    outline = Color(0xFF998F80),
-    error = Color(0xFFFFB4AB),
-    onError = Color(0xFF690005)
+    onBackground = TarikiColors.White,
+    surface = TarikiColors.BlackCard,
+    onSurface = TarikiColors.White,
+    surfaceVariant = Color(0xFF2C2C2C),
+    onSurfaceVariant = Color(0xFFCCCCCC),
+    outline = Color(0xFF444444),
+    error = Color(0xFFCF6679),
+    onError = TarikiColors.Black
 )
 
 @Composable
