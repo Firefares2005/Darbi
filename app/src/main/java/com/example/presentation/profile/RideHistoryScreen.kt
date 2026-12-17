@@ -106,9 +106,9 @@ fun HistoryRideCard(ride: RideRequest, currentUserId: String) {
     val isDriver = ride.acceptedDriverId == currentUserId
 
     val (statusText, statusBg, statusFg) = when (ride.status) {
-        "completed"                  -> Triple(stringResource(R.string.completed),  Color(0xFFE8F5E9), Color(0xFF2E7D32))
+        "completed", "delivered"     -> Triple(stringResource(R.string.completed),  Color(0xFFE8F5E9), Color(0xFF2E7D32))
         "cancelled"                  -> Triple(stringResource(R.string.cancelled),   Color(0xFFFFEBEE), Color(0xFFC62828))
-        "in_progress"                -> Triple(stringResource(R.string.in_progress),   Color(0xFFFFF3E0), Color(0xFFE65100))
+        "in_progress", "picked_up"   -> Triple(stringResource(R.string.in_progress), Color(0xFFFFF3E0), Color(0xFFE65100))
         "accepted", "driver_arrived" -> Triple(stringResource(R.string.accepted),  Color(0xFFE0F2F1), Color(0xFF00695C))
         else                         -> Triple(stringResource(R.string.waiting),  Color(0xFFECEFF1), Color(0xFF37474F))
     }

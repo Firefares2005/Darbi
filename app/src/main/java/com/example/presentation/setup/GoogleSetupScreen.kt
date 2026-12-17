@@ -47,6 +47,13 @@ fun GoogleSetupScreen(
     val coroutineScope = rememberCoroutineScope()
     var isLinking by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        val lastAccount = GoogleSignIn.getLastSignedInAccount(context)
+        if (lastAccount != null) {
+            onComplete()
+        }
+    }
+
     val googleSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->

@@ -6,13 +6,10 @@ import com.example.core.config.SupabaseConfig
 import com.example.core.utils.LocationUtils
 import com.example.data.local.TarikiDatabase
 import com.example.data.models.*
-import io.github.jan.supabase.gotrue.auth
-import io.github.jan.supabase.gotrue.providers.builtin.IDToken
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
-import io.github.jan.supabase.storage.storage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -20,7 +17,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 
 object TarikiRepository {
@@ -35,18 +38,84 @@ object TarikiRepository {
 
     private val dao by lazy { database.tarikiDao() }
 
-    private val _offersStream = MutableSharedFlow<DriverOffer>()
-    val offersStream: Flow<DriverOffer> = _offersStream
+    private val _deliveryOffersStream = MutableSharedFlow<DeliveryOffer>()
+    val deliveryOffersStream: Flow<DeliveryOffer> = _deliveryOffersStream
 
-    private val _ridesStream = MutableSharedFlow<RideRequest>()
-    val ridesStream: Flow<RideRequest> = _ridesStream
+    // Simulated fallback stores in case of offline / network issue
+    private var simulatedCustomer: Customer? = null
+    private var simulatedDriver: Driver? = null
+    private val simulatedDeliveries = mutableListOf<Delivery>()
+    private val simulatedOffers = mutableListOf<DeliveryOffer>()
+    private val simulatedPackages = mutableMapOf<String, DeliveryPackage>()
+    private val completeDeliveryMutex = Mutex()
+    private val completedDeliveryIds = mutableSetOf<String>()
 
-    private var simulatedUser: User? = null
-    private val simulatedOffers = mutableListOf<DriverOffer>()
-    private val simulatedRideRequests = mutableListOf<RideRequest>()
-    private var simulatedDriverProfile: DriverProfile? = null
-    private var simulatedActiveRide: ActiveRide? = null
+    // Helper conversion between Customer/Driver and legacy User object
+    fun customerToUser(c: Customer): User {
+        return User(
+            id = c.id,
+            phone = c.phone,
+            fullName = c.fullName,
+            profilePhotoUrl = c.photoUrl,
+            userType = "passenger",
+            rating = c.rating ?: 5.0,
+            totalRides = c.totalDeliveries ?: 0,
+            isActive = c.isActive ?: true,
+            isVerified = true,
+            preferredLanguage = c.language ?: "ar",
+            createdAt = c.createdAt,
+            deviceId = c.deviceId,
+            googleEmail = c.googleEmail,
+            googleAvatarUrl = c.googleAvatarUrl,
+            isGoogleLinked = c.isGoogleLinked ?: false,
+            isBiometricEnabled = c.isBiometricEnabled ?: false
+        )
+    }
 
+    fun driverToUser(d: Driver): User {
+        return User(
+            id = d.id,
+            phone = d.phone,
+            fullName = d.fullName,
+            profilePhotoUrl = d.photoUrl,
+            userType = "driver",
+            rating = d.rating ?: 5.0,
+            totalRides = d.totalDeliveries ?: 0,
+            isActive = d.isActive ?: true,
+            isVerified = d.verificationStatus == "approved",
+            preferredLanguage = d.language ?: "ar",
+            createdAt = d.createdAt,
+            deviceId = d.deviceId,
+            totalEarnings = d.totalEarnings ?: 0,
+            commissionDue = d.commissionDue ?: 0,
+            googleEmail = d.googleEmail,
+            googleAvatarUrl = d.googleAvatarUrl,
+            isGoogleLinked = d.isGoogleLinked ?: false,
+            isBiometricEnabled = d.isBiometricEnabled ?: false
+        )
+    }
+
+    fun driverToDriverProfile(d: Driver): DriverProfile {
+        return DriverProfile(
+            id = d.id,
+            userId = d.id,
+            carBrand = d.vehicleBrand ?: "",
+            carModel = d.vehicleModel ?: "",
+            carYear = d.vehicleYear ?: 2020,
+            carColor = d.vehicleColor ?: "",
+            licensePlate = d.licensePlate ?: "",
+            carPhotoUrl = d.vehiclePhotoUrl,
+            licensePhotoUrl = d.licensePhotoUrl,
+            isOnline = d.isOnline ?: false,
+            currentLat = d.lat,
+            currentLng = d.lng,
+            lastLocationUpdate = d.lastLocationAt,
+            verificationStatus = d.verificationStatus ?: "pending",
+            rejectionReason = d.rejectionReason
+        )
+    }
+
+    // ── AUTH & USER MANAGEMENT ──────────────────────────────────────────────
     suspend fun loginOrRegister(phone: String, userType: String, deviceId: String? = null): Result<User> = withContext(Dispatchers.IO) {
         try {
             if (deviceId != null && deviceId.isNotBlank()) {
@@ -60,683 +129,1413 @@ object TarikiRepository {
                 } catch (e: Exception) {
                     Log.e(TAG, "banned_devices check fail: ", e)
                 }
-
-                try {
-                    val inactiveUsersByDevice = supabase.postgrest.from("users").select {
-                        filter {
-                            eq("device_id", deviceId)
-                            eq("is_active", false)
-                        }
-                    }.decodeList<User>()
-                    if (inactiveUsersByDevice.isNotEmpty()) {
-                        return@withContext Result.failure(Exception("BANNED_DEVICE"))
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "users device inactivation check fail: ", e)
-                }
             }
 
-            val response = supabase.postgrest.from("users").select {
-                filter { eq("phone", phone) }
-            }.decodeSingleOrNull<User>()
+            if (userType == "driver") {
+                val response = supabase.postgrest.from("drivers").select {
+                    filter { eq("phone", phone) }
+                }.decodeSingleOrNull<Driver>()
 
-            if (response != null) {
-                if (response.isActive == false) {
-                    return@withContext Result.failure(Exception("BANNED_USER"))
-                }
-                if (deviceId != null && deviceId.isNotBlank() && response.deviceId != deviceId) {
-                    try {
-                        supabase.postgrest.from("users").update(mapOf("device_id" to deviceId)) {
-                            filter { eq("id", response.id) }
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Update user device_id failed", e)
+                if (response != null) {
+                    if (response.isActive == false) {
+                        return@withContext Result.failure(Exception("BANNED_USER"))
                     }
+                    if (deviceId != null && deviceId.isNotBlank() && response.deviceId != deviceId) {
+                        try {
+                            supabase.postgrest.from("drivers").update(mapOf("device_id" to deviceId)) {
+                                filter { eq("id", response.id) }
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Update driver device_id failed", e)
+                        }
+                    }
+                    val finalDriver = response.copy(deviceId = deviceId ?: response.deviceId)
+                    dao.insertDriver(finalDriver)
+                    simulatedDriver = finalDriver
+                    Result.success(driverToUser(finalDriver))
+                } else {
+                    val newDriver = Driver(
+                        id = UUID.randomUUID().toString(),
+                        phone = phone,
+                        fullName = "",
+                        language = "ar",
+                        rating = 5.0,
+                        totalDeliveries = 0,
+                        deviceId = deviceId,
+                        verificationStatus = "pending"
+                    )
+                    try {
+                        supabase.postgrest.from("drivers").insert(newDriver)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "SQL insert driver failed", e)
+                    }
+                    dao.insertDriver(newDriver)
+                    simulatedDriver = newDriver
+                    Result.success(driverToUser(newDriver))
                 }
-                val finalUser = response.copy(deviceId = deviceId ?: response.deviceId)
-                dao.insertUser(finalUser)
-                Result.success(finalUser)
             } else {
-                Log.d(TAG, "User not found, registering new user phone=$phone")
-                val newUser = User(
-                    id = UUID.randomUUID().toString(),
-                    phone = phone,
-                    userType = userType,
-                    fullName = "",
-                    preferredLanguage = "ar",
-                    rating = 5.0,
-                    totalRides = 0,
-                    deviceId = deviceId
-                )
-                try {
-                    supabase.postgrest.from("users").insert(newUser)
-                } catch (e: Exception) {
-                    Log.e(TAG, "SQL insert failed, using memory persistence", e)
+                val response = supabase.postgrest.from("customers").select {
+                    filter { eq("phone", phone) }
+                }.decodeSingleOrNull<Customer>()
+
+                if (response != null) {
+                    if (response.isActive == false) {
+                        return@withContext Result.failure(Exception("BANNED_USER"))
+                    }
+                    if (deviceId != null && deviceId.isNotBlank() && response.deviceId != deviceId) {
+                        try {
+                            supabase.postgrest.from("customers").update(mapOf("device_id" to deviceId)) {
+                                filter { eq("id", response.id) }
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Update customer device_id failed", e)
+                        }
+                    }
+                    val finalCust = response.copy(deviceId = deviceId ?: response.deviceId)
+                    dao.insertCustomer(finalCust)
+                    simulatedCustomer = finalCust
+                    Result.success(customerToUser(finalCust))
+                } else {
+                    val newCustomer = Customer(
+                        id = UUID.randomUUID().toString(),
+                        phone = phone,
+                        fullName = "",
+                        language = "ar",
+                        rating = 5.0,
+                        totalDeliveries = 0,
+                        deviceId = deviceId
+                    )
+                    try {
+                        supabase.postgrest.from("customers").insert(newCustomer)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "SQL insert customer failed", e)
+                    }
+                    dao.insertCustomer(newCustomer)
+                    simulatedCustomer = newCustomer
+                    Result.success(customerToUser(newCustomer))
                 }
-                dao.insertUser(newUser)
-                simulatedUser = newUser
-                Result.success(newUser)
             }
         } catch (e: Exception) {
             Log.e(TAG, "loginOrRegister network error", e)
             val fallbackUser = User(
-                id = simulatedUser?.id ?: UUID.randomUUID().toString(),
+                id = UUID.randomUUID().toString(),
                 phone = phone,
                 userType = userType,
-                fullName = simulatedUser?.fullName ?: "",
+                fullName = "",
                 preferredLanguage = "ar",
                 rating = 5.0,
                 totalRides = 0,
                 deviceId = deviceId
             )
-            simulatedUser = fallbackUser
             Result.success(fallbackUser)
+        }
+    }
+
+    suspend fun loginWithGoogle(email: String, userType: String, deviceId: String? = null): Result<User> = withContext(Dispatchers.IO) {
+        try {
+            if (userType == "driver") {
+                val response = supabase.postgrest.from("drivers").select {
+                    filter { eq("google_email", email) }
+                }.decodeSingleOrNull<Driver>()
+
+                if (response != null) {
+                    if (response.isActive == false) return@withContext Result.failure(Exception("BANNED_USER"))
+                    Result.success(driverToUser(response))
+                } else {
+                    val newDriver = Driver(
+                        id = UUID.randomUUID().toString(),
+                        phone = "",
+                        fullName = "",
+                        googleEmail = email,
+                        isGoogleLinked = true,
+                        deviceId = deviceId
+                    )
+                    supabase.postgrest.from("drivers").insert(newDriver)
+                    simulatedDriver = newDriver
+                    Result.success(driverToUser(newDriver))
+                }
+            } else {
+                val response = supabase.postgrest.from("customers").select {
+                    filter { eq("google_email", email) }
+                }.decodeSingleOrNull<Customer>()
+
+                if (response != null) {
+                    if (response.isActive == false) return@withContext Result.failure(Exception("BANNED_USER"))
+                    Result.success(customerToUser(response))
+                } else {
+                    val newCustomer = Customer(
+                        id = UUID.randomUUID().toString(),
+                        phone = "",
+                        fullName = "",
+                        googleEmail = email,
+                        isGoogleLinked = true,
+                        deviceId = deviceId
+                    )
+                    supabase.postgrest.from("customers").insert(newCustomer)
+                    simulatedCustomer = newCustomer
+                    Result.success(customerToUser(newCustomer))
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "loginWithGoogle error", e)
+            val fallbackUser = User(
+                id = UUID.randomUUID().toString(),
+                phone = "",
+                userType = userType,
+                fullName = "",
+                googleEmail = email,
+                isGoogleLinked = true
+            )
+            Result.success(fallbackUser)
+        }
+    }
+
+    suspend fun linkPhoneToUser(userId: String, phone: String): Result<User> = withContext(Dispatchers.IO) {
+        try {
+            var updatedUser: User? = null
+
+            try {
+                val d = supabase.postgrest.from("drivers").select { filter { eq("id", userId) } }.decodeSingleOrNull<Driver>()
+                if (d != null) {
+                    supabase.postgrest.from("drivers").update(mapOf("phone" to phone)) {
+                        filter { eq("id", userId) }
+                    }
+                    val updatedD = d.copy(phone = phone)
+                    dao.insertDriver(updatedD)
+                    simulatedDriver = updatedD
+                    updatedUser = driverToUser(updatedD)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "linkPhoneToUser driver error", e)
+            }
+
+            if (updatedUser == null) {
+                try {
+                    val c = supabase.postgrest.from("customers").select { filter { eq("id", userId) } }.decodeSingleOrNull<Customer>()
+                    if (c != null) {
+                        supabase.postgrest.from("customers").update(mapOf("phone" to phone)) {
+                            filter { eq("id", userId) }
+                        }
+                        val updatedC = c.copy(phone = phone)
+                        dao.insertCustomer(updatedC)
+                        simulatedCustomer = updatedC
+                        updatedUser = customerToUser(updatedC)
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "linkPhoneToUser customer error", e)
+                }
+            }
+
+            if (updatedUser != null) {
+                Result.success(updatedUser)
+            } else {
+                val simD = simulatedDriver
+                if (simD != null && simD.id == userId) {
+                    val updatedD = simD.copy(phone = phone)
+                    simulatedDriver = updatedD
+                    updatedUser = driverToUser(updatedD)
+                }
+                val simC = simulatedCustomer
+                if (updatedUser == null && simC != null && simC.id == userId) {
+                    val updatedC = simC.copy(phone = phone)
+                    simulatedCustomer = updatedC
+                    updatedUser = customerToUser(updatedC)
+                }
+
+                val finalUser = updatedUser ?: User(id = userId, phone = phone)
+                Result.success(finalUser)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "linkPhoneToUser error", e)
+            Result.success(User(id = userId, phone = phone))
+        }
+    }
+
+    suspend fun pollTelegramLogin(token: String, userType: String, deviceId: String? = null): Result<User?> = withContext(Dispatchers.IO) {
+        try {
+            if (!deviceId.isNullOrBlank()) {
+                try {
+                    val banExists = supabase.postgrest.from("banned_devices").select {
+                        filter { eq("device_id", deviceId) }
+                    }.decodeSingleOrNull<Map<String, String>>()
+                    if (banExists != null) {
+                        return@withContext Result.failure(Exception("BANNED_DEVICE"))
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "banned_devices check fail: ", e)
+                }
+            }
+
+            val session = try {
+                supabase.postgrest.from("telegram_logins").select {
+                    filter { eq("token", token) }
+                }.decodeSingleOrNull<TelegramSession>()
+            } catch (e: Exception) {
+                Log.e(TAG, "pollTelegramLogin query error", e)
+                null
+            }
+
+            if (session != null && (session.status == "completed" || session.userId != null || session.telegramId != null)) {
+                if (!session.userId.isNullOrBlank()) {
+                    val existingUser = getUserById(session.userId).getOrNull()
+                    if (existingUser != null) {
+                        if (existingUser.isActive == false) {
+                            return@withContext Result.failure(Exception("BANNED_USER"))
+                        }
+                        return@withContext Result.success(existingUser)
+                    }
+                }
+
+                val userId = session.userId ?: UUID.randomUUID().toString()
+                if (userType == "driver") {
+                    val newDriver = Driver(
+                        id = userId,
+                        phone = "",
+                        fullName = session.fullName ?: "",
+                        photoUrl = session.photoUrl,
+                        deviceId = deviceId
+                    )
+                    try {
+                        supabase.postgrest.from("drivers").insert(newDriver)
+                    } catch (_: Exception) {}
+                    dao.insertDriver(newDriver)
+                    simulatedDriver = newDriver
+                    Result.success(driverToUser(newDriver))
+                } else {
+                    val newCustomer = Customer(
+                        id = userId,
+                        phone = "",
+                        fullName = session.fullName ?: "",
+                        photoUrl = session.photoUrl,
+                        deviceId = deviceId
+                    )
+                    try {
+                        supabase.postgrest.from("customers").insert(newCustomer)
+                    } catch (_: Exception) {}
+                    dao.insertCustomer(newCustomer)
+                    simulatedCustomer = newCustomer
+                    Result.success(customerToUser(newCustomer))
+                }
+            } else {
+                Result.success(null)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "pollTelegramLogin error", e)
+            Result.success(null)
+        }
+    }
+
+    suspend fun updateGoogleLink(userId: String, email: String, avatarUrl: String?): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            try {
+                supabase.postgrest.from("drivers").update(
+                    buildJsonObject {
+                        put("google_email", email)
+                        put("google_avatar_url", avatarUrl ?: "")
+                        put("is_google_linked", true)
+                    }
+                ) { filter { eq("id", userId) } }
+            } catch (_: Exception) {}
+
+            try {
+                supabase.postgrest.from("customers").update(
+                    buildJsonObject {
+                        put("google_email", email)
+                        put("google_avatar_url", avatarUrl ?: "")
+                        put("is_google_linked", true)
+                    }
+                ) { filter { eq("id", userId) } }
+            } catch (_: Exception) {}
+
+            Result.success(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "updateGoogleLink error", e)
+            Result.success(true)
         }
     }
 
     suspend fun updateProfile(userId: String, fullName: String, photoUrl: String?): Result<User> = withContext(Dispatchers.IO) {
         try {
-            val user = simulatedUser ?: supabase.postgrest.from("users").select {
-                filter { eq("id", userId) }
-            }.decodeSingleOrNull<User>() ?: User(id = userId, phone = "+213555123456", userType = "passenger")
-
-            val updated = user.copy(fullName = fullName, profilePhotoUrl = photoUrl)
+            var updatedUser: User? = null
             try {
-                supabase.postgrest.from("users").update(mapOf(
-                    "full_name" to fullName,
-                    "profile_photo_url" to (photoUrl ?: "")
-                )) {
-                    filter { eq("id", userId) }
+                val d = supabase.postgrest.from("drivers").select { filter { eq("id", userId) } }.decodeSingleOrNull<Driver>()
+                if (d != null) {
+                    supabase.postgrest.from("drivers").update(mapOf(
+                        "full_name" to fullName,
+                        "photo_url" to (photoUrl ?: "")
+                    )) { filter { eq("id", userId) } }
+                    val updatedD = d.copy(fullName = fullName, photoUrl = photoUrl)
+                    dao.insertDriver(updatedD)
+                    simulatedDriver = updatedD
+                    updatedUser = driverToUser(updatedD)
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "SQL update failed", e)
+            } catch (e: Exception) { Log.e(TAG, "Update driver profile error", e) }
+
+            if (updatedUser == null) {
+                try {
+                    val c = supabase.postgrest.from("customers").select { filter { eq("id", userId) } }.decodeSingleOrNull<Customer>()
+                    if (c != null) {
+                        supabase.postgrest.from("customers").update(mapOf(
+                            "full_name" to fullName,
+                            "photo_url" to (photoUrl ?: "")
+                        )) { filter { eq("id", userId) } }
+                        val updatedC = c.copy(fullName = fullName, photoUrl = photoUrl)
+                        dao.insertCustomer(updatedC)
+                        simulatedCustomer = updatedC
+                        updatedUser = customerToUser(updatedC)
+                    }
+                } catch (e: Exception) { Log.e(TAG, "Update customer profile error", e) }
             }
-            simulatedUser = updated
-            Result.success(updated.copy(profilePhotoUrl = photoUrl))
+
+            if (updatedUser != null) {
+                Result.success(updatedUser)
+            } else {
+                val fallbackUser = User(userId, "+213555123456", fullName, photoUrl, "passenger")
+                Result.success(fallbackUser)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Profile update error", e)
-            val updated = (simulatedUser ?: User(userId, "+213555123456", fullName, photoUrl, "passenger")).copy(
-                fullName = fullName,
-                profilePhotoUrl = photoUrl
-            )
-            simulatedUser = updated
-            Result.success(updated)
+            Result.success(User(userId, "+213555123456", fullName, photoUrl, "passenger"))
         }
     }
 
+    // ── DRIVER PROFILE & STATUS ──────────────────────────────────────────────
     suspend fun saveDriverProfile(profile: DriverProfile): Result<DriverProfile> = withContext(Dispatchers.IO) {
         try {
-            val updatedProfile = profile.copy(verificationStatus = profile.verificationStatus ?: "pending")
-            try {
-                supabase.postgrest.from("driver_profiles").insert(updatedProfile)
-            } catch (e: Exception) {
-                supabase.postgrest.from("driver_profiles").update(mapOf(
-                    "car_brand" to updatedProfile.carBrand,
-                    "car_model" to updatedProfile.carModel,
-                    "car_year" to updatedProfile.carYear,
-                    "car_color" to updatedProfile.carColor,
-                    "license_plate" to updatedProfile.licensePlate,
-                    "car_photo_url" to (updatedProfile.carPhotoUrl ?: ""),
-                    "license_photo_url" to (updatedProfile.licensePhotoUrl ?: ""),
-                    "verification_status" to (updatedProfile.verificationStatus ?: "pending"),
-                    "rejection_reason" to null
-                )) {
-                    filter { eq("user_id", updatedProfile.userId) }
-                }
+            val dMap = mapOf(
+                "vehicle_brand" to profile.carBrand,
+                "vehicle_model" to profile.carModel,
+                "vehicle_year" to profile.carYear,
+                "vehicle_color" to profile.carColor,
+                "license_plate" to profile.licensePlate,
+                "vehicle_photo_url" to (profile.carPhotoUrl ?: ""),
+                "license_photo_url" to (profile.licensePhotoUrl ?: ""),
+                "verification_status" to (profile.verificationStatus ?: "pending")
+            )
+            supabase.postgrest.from("drivers").update(dMap) {
+                filter { eq("id", profile.userId) }
             }
-            try {
-                dao.insertDriverProfile(updatedProfile)
-            } catch (_: Exception) {}
-            simulatedDriverProfile = updatedProfile
-            Result.success(updatedProfile)
+            Result.success(profile)
         } catch (e: Exception) {
             Log.e(TAG, "saveDriverProfile error", e)
-            simulatedDriverProfile = profile
             Result.success(profile)
         }
     }
 
-    fun getDriverProfileFlow(userId: String): Flow<DriverProfile?> {
-        repositoryScope.launch {
+    fun getDriverProfileFlow(userId: String): Flow<DriverProfile?> = flow {
+        while (true) {
             try {
-                val response = supabase.postgrest.from("driver_profiles").select {
-                    filter { eq("user_id", userId) }
-                }.decodeSingleOrNull<DriverProfile>()
-                if (response != null) {
-                    dao.insertDriverProfile(response)
+                val d = supabase.postgrest.from("drivers").select {
+                    filter { eq("id", userId) }
+                }.decodeSingleOrNull<Driver>()
+                if (d != null) {
+                    emit(driverToDriverProfile(d))
+                } else {
+                    emit(simulatedDriver?.let { driverToDriverProfile(it) })
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "getDriverProfileFlow sync error", e)
+                emit(simulatedDriver?.let { driverToDriverProfile(it) })
             }
+            delay(5000)
         }
-        return dao.getDriverProfile(userId)
-    }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun getDriverProfile(userId: String): Result<DriverProfile?> = withContext(Dispatchers.IO) {
         try {
-            val response = supabase.postgrest.from("driver_profiles").select {
-                filter { eq("user_id", userId) }
-            }.decodeSingleOrNull<DriverProfile>()
-            if (response != null) dao.insertDriverProfile(response)
-            Result.success(response ?: simulatedDriverProfile)
+            val d = supabase.postgrest.from("drivers").select {
+                filter { eq("id", userId) }
+            }.decodeSingleOrNull<Driver>()
+            if (d != null) dao.insertDriver(d)
+            Result.success(d?.let { driverToDriverProfile(it) } ?: simulatedDriver?.let { driverToDriverProfile(it) })
         } catch (e: Exception) {
             Log.e(TAG, "getDriverProfile error", e)
-            Result.success(simulatedDriverProfile)
+            Result.success(simulatedDriver?.let { driverToDriverProfile(it) })
         }
     }
 
     suspend fun setDriverOnline(userId: String, isOnline: Boolean): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            supabase.postgrest.from("driver_profiles").update(mapOf("is_online" to isOnline)) {
-                filter { eq("user_id", userId) }
+            supabase.postgrest.from("drivers").update(mapOf("is_online" to isOnline)) {
+                filter { eq("id", userId) }
             }
-            simulatedDriverProfile = simulatedDriverProfile?.copy(isOnline = isOnline)
+            simulatedDriver = simulatedDriver?.copy(isOnline = isOnline)
             Result.success(isOnline)
         } catch (e: Exception) {
             Log.e(TAG, "setDriverOnline error", e)
-            simulatedDriverProfile = simulatedDriverProfile?.copy(isOnline = isOnline)
+            simulatedDriver = simulatedDriver?.copy(isOnline = isOnline)
             Result.success(isOnline)
         }
     }
 
+    suspend fun updateDriverLocationInDb(userId: String, lat: Double, lng: Double): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            supabase.postgrest.from("drivers").update(mapOf(
+                "lat" to lat,
+                "lng" to lng
+            )) {
+                filter { eq("id", userId) }
+            }
+            simulatedDriver = simulatedDriver?.copy(lat = lat, lng = lng)
+            Result.success(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "updateDriverLocationInDb error", e)
+            simulatedDriver = simulatedDriver?.copy(lat = lat, lng = lng)
+            Result.success(true)
+        }
+    }
+
+    fun observeDriverLocation(driverId: String): Flow<Pair<Double, Double>?> = flow {
+        while (true) {
+            try {
+                val d = supabase.postgrest.from("drivers").select {
+                    filter { eq("id", driverId) }
+                }.decodeSingleOrNull<Driver>()
+                val lat = d?.lat ?: simulatedDriver?.takeIf { it.id == driverId }?.lat
+                val lng = d?.lng ?: simulatedDriver?.takeIf { it.id == driverId }?.lng
+                if (lat != null && lng != null) {
+                    emit(lat to lng)
+                }
+            } catch (e: Exception) {
+                val sim = simulatedDriver?.takeIf { it.id == driverId }
+                if (sim?.lat != null && sim.lng != null) {
+                    emit(sim.lat to sim.lng)
+                }
+            }
+            delay(2000)
+        }
+    }.flowOn(Dispatchers.IO)
+
+    // ── DELIVERIES & OFFERS (NEW SCHEMA) ──────────────────────────────────────
+    suspend fun createDelivery(
+        delivery: Delivery,
+        pkg: DeliveryPackage? = null
+    ): Result<Delivery> = withContext(Dispatchers.IO) {
+        try {
+            val newDelivery = delivery.copy(
+                id = if (delivery.id.isBlank()) UUID.randomUUID().toString() else delivery.id
+            )
+            supabase.postgrest.from("deliveries").insert(newDelivery)
+
+            if (pkg != null) {
+                val newPkg = pkg.copy(deliveryId = newDelivery.id)
+                try {
+                    supabase.postgrest.from("delivery_packages").insert(newPkg)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed inserting delivery_packages", e)
+                }
+                simulatedPackages[newDelivery.id] = newPkg
+            }
+
+            dao.insertDelivery(newDelivery)
+            simulatedDeliveries.add(newDelivery)
+            Result.success(newDelivery)
+        } catch (e: Exception) {
+            Log.e(TAG, "createDelivery network error, saving fallback", e)
+            val newDelivery = delivery.copy(
+                id = if (delivery.id.isBlank()) UUID.randomUUID().toString() else delivery.id
+            )
+            if (pkg != null) {
+                simulatedPackages[newDelivery.id] = pkg.copy(deliveryId = newDelivery.id)
+            }
+            simulatedDeliveries.add(newDelivery)
+            Result.success(newDelivery)
+        }
+    }
+
+    // Helper for legacy RideRequest calls
     suspend fun createRideRequest(request: RideRequest): Result<RideRequest> = withContext(Dispatchers.IO) {
-        try {
-            val newRequest = request.copy(id = UUID.randomUUID().toString())
-            try {
-                supabase.postgrest.from("ride_requests").insert(newRequest)
-            } catch (e: Exception) {
-                Log.e(TAG, "SQL full insert ride request failed, trying essential fields only", e)
-                try {
-                    val fallbackMap = mapOf(
-                        "id" to (newRequest.id ?: UUID.randomUUID().toString()),
-                        "passenger_id" to newRequest.passengerId,
-                        "pickup_lat" to newRequest.pickupLat,
-                        "pickup_lng" to newRequest.pickupLng,
-                        "pickup_address" to newRequest.pickupAddress,
-                        "destination_lat" to newRequest.destinationLat,
-                        "destination_lng" to newRequest.destinationLng,
-                        "destination_address" to newRequest.destinationAddress,
-                        "passenger_proposed_price" to newRequest.passengerProposedPrice,
-                        "status" to newRequest.status
-                    )
-                    supabase.postgrest.from("ride_requests").insert(fallbackMap)
-                } catch (ex: Exception) {
-                    Log.e(TAG, "SQL fallback insert ride request failed too", ex)
-                }
-            }
-            simulatedRideRequests.add(newRequest)
-            Result.success(newRequest)
-        } catch (e: Exception) {
-            Log.e(TAG, "createRideRequest error", e)
-            val newRequest = request.copy(id = UUID.randomUUID().toString())
-            simulatedRideRequests.add(newRequest)
-            Result.success(newRequest)
+        val delivery = Delivery(
+            id = if (request.id.isBlank()) UUID.randomUUID().toString() else request.id,
+            customerId = request.passengerId,
+            direction = "send",
+            pickupLat = request.pickupLat,
+            pickupLng = request.pickupLng,
+            pickupAddress = request.pickupAddress,
+            dropoffLat = request.destinationLat,
+            dropoffLng = request.destinationLng,
+            dropoffAddress = request.destinationAddress,
+            proposedPrice = request.passengerProposedPrice,
+            distanceKm = request.distanceKm,
+            status = request.status
+        )
+        createDelivery(delivery).map { d ->
+            RideRequest(
+                id = d.id,
+                passengerId = d.customerId,
+                pickupLat = d.pickupLat,
+                pickupLng = d.pickupLng,
+                pickupAddress = d.pickupAddress ?: "",
+                destinationLat = d.dropoffLat,
+                destinationLng = d.dropoffLng,
+                destinationAddress = d.dropoffAddress ?: "",
+                passengerProposedPrice = d.proposedPrice ?: 100,
+                finalPrice = d.finalPrice,
+                distanceKm = d.distanceKm,
+                status = d.status
+            )
         }
     }
 
+    suspend fun createDeliveryOffer(offer: DeliveryOffer): Result<DeliveryOffer> = withContext(Dispatchers.IO) {
+        val newOffer = offer.copy(id = if (offer.id.isBlank()) UUID.randomUUID().toString() else offer.id)
+        try {
+            supabase.postgrest.from("delivery_offers").insert(newOffer)
+        } catch (e: Exception) {
+            Log.e(TAG, "createDeliveryOffer DB error", e)
+        }
+        simulatedOffers.removeAll { it.deliveryId == newOffer.deliveryId && it.driverId == newOffer.driverId && it.status == "pending" }
+        simulatedOffers.add(newOffer)
+        _deliveryOffersStream.emit(newOffer)
+        Result.success(newOffer)
+    }
+
+    // Helper for legacy DriverOffer calls
     suspend fun createDriverOffer(offer: DriverOffer): Result<DriverOffer> = withContext(Dispatchers.IO) {
-        try {
-            val newOffer = offer.copy(id = UUID.randomUUID().toString())
-            try {
-                supabase.postgrest.from("driver_offers").insert(newOffer)
-            } catch (e: Exception) {
-                Log.e(TAG, "SQL full insert driver offer failed", e)
-                try {
-                    val fallbackMap = mapOf(
-                        "id" to (newOffer.id ?: UUID.randomUUID().toString()),
-                        "ride_request_id" to newOffer.rideRequestId,
-                        "driver_id" to newOffer.driverId,
-                        "offered_price" to newOffer.offeredPrice,
-                        "status" to newOffer.status
-                    )
-                    supabase.postgrest.from("driver_offers").insert(fallbackMap)
-                } catch (ex: Exception) {
-                    Log.e(TAG, "SQL fallback insert driver offer failed too", ex)
-                }
-            }
-            simulatedOffers.add(newOffer)
-            _offersStream.emit(newOffer)
-            Result.success(newOffer)
-        } catch (e: Exception) {
-            Log.e(TAG, "createDriverOffer error", e)
-            val newOffer = offer.copy(id = UUID.randomUUID().toString())
-            simulatedOffers.add(newOffer)
-            _offersStream.emit(newOffer)
-            Result.success(newOffer)
+        val delOffer = DeliveryOffer(
+            id = if (offer.id.isBlank()) UUID.randomUUID().toString() else offer.id,
+            deliveryId = offer.rideRequestId,
+            driverId = offer.driverId,
+            price = offer.offeredPrice,
+            etaMinutes = offer.etaMinutes,
+            driverLat = offer.driverLat,
+            driverLng = offer.driverLng,
+            status = offer.status
+        )
+        createDeliveryOffer(delOffer).map { o ->
+            DriverOffer(
+                id = o.id,
+                rideRequestId = o.deliveryId,
+                driverId = o.driverId,
+                offeredPrice = o.price,
+                status = o.status,
+                driverLat = o.driverLat,
+                driverLng = o.driverLng,
+                etaMinutes = o.etaMinutes
+            )
         }
     }
 
-    suspend fun getAvailableRideRequests(
+    suspend fun getAvailableDeliveries(
         driverLat: Double? = null,
         driverLng: Double? = null,
-        radiusKm: Double = 2.0
-    ): Result<List<RideRequest>> = withContext(Dispatchers.IO) {
-        if (driverLat == null || driverLng == null) {
-            Log.w(TAG, "Driver location unavailable, skipping fetch")
-            return@withContext Result.success(emptyList())
-        }
+        radiusKm: Double = 5.0
+    ): Result<List<Delivery>> = withContext(Dispatchers.IO) {
         try {
-            val allRequests = try {
-                supabase.postgrest.from("ride_requests").select {
-                    filter { eq("status", "searching") }
-                }.decodeList<RideRequest>()
-            } catch (e: Exception) {
-                Log.e(TAG, "decodeList failed, trying map fallback", e)
-                val rawList = supabase.postgrest.from("ride_requests").select {
-                    filter { eq("status", "searching") }
-                }.decodeList<Map<String, kotlinx.serialization.json.JsonElement>>()
-                rawList.map { map ->
-                    RideRequest(
-                        id = map["id"]?.toString()?.replace("\"", "") ?: "",
-                        passengerId = map["passenger_id"]?.toString()?.replace("\"", "") ?: "",
-                        pickupLat = map["pickup_lat"]?.toString()?.toDoubleOrNull() ?: 36.75,
-                        pickupLng = map["pickup_lng"]?.toString()?.toDoubleOrNull() ?: 3.05,
-                        pickupAddress = map["pickup_address"]?.toString()?.replace("\"", "") ?: "",
-                        destinationLat = map["destination_lat"]?.toString()?.toDoubleOrNull() ?: 36.75,
-                        destinationLng = map["destination_lng"]?.toString()?.toDoubleOrNull() ?: 3.05,
-                        destinationAddress = map["destination_address"]?.toString()?.replace("\"", "") ?: "",
-                        passengerProposedPrice = map["passenger_proposed_price"]?.toString()?.toIntOrNull() ?: 0,
-                        status = map["status"]?.toString()?.replace("\"", "") ?: "searching",
-                        distanceKm = map["distance_km"]?.toString()?.toDoubleOrNull()
-                    )
+            val allDeliveries = supabase.postgrest.from("deliveries").select {
+                filter { eq("status", "searching") }
+            }.decodeList<Delivery>()
+
+            if (driverLat != null && driverLng != null) {
+                val nearby = allDeliveries.filter { d ->
+                    LocationUtils.calculateDistanceKm(driverLat, driverLng, d.pickupLat, d.pickupLng) <= radiusKm
                 }
+                Result.success(nearby)
+            } else {
+                Result.success(allDeliveries)
             }
-            val nearby = allRequests.filter { request ->
-                val dist = LocationUtils.calculateDistanceKm(
-                    driverLat, driverLng,
-                    request.pickupLat, request.pickupLng
-                )
-                dist <= radiusKm
-            }
-            Result.success(nearby)
         } catch (e: Exception) {
-            Log.e(TAG, "getAvailableRideRequests error", e)
-            val filtered = simulatedRideRequests
-                .filter { it.status == "searching" }
-                .filter { request ->
-                    LocationUtils.calculateDistanceKm(
-                        driverLat, driverLng,
-                        request.pickupLat, request.pickupLng
-                    ) <= radiusKm
-                }
+            Log.e(TAG, "getAvailableDeliveries error", e)
+            val filtered = simulatedDeliveries.filter { it.status == "searching" }
             Result.success(filtered)
         }
     }
 
-    fun observeDriverOffers(rideId: String): Flow<List<DriverOffer>> = flow {
+    // Helper for legacy getAvailableRideRequests
+    suspend fun getAvailableRideRequests(
+        driverLat: Double? = null,
+        driverLng: Double? = null,
+        radiusKm: Double = 5.0
+    ): Result<List<RideRequest>> = withContext(Dispatchers.IO) {
+        getAvailableDeliveries(driverLat, driverLng, radiusKm).map { deliveries ->
+            deliveries.map { d ->
+                RideRequest(
+                    id = d.id,
+                    passengerId = d.customerId,
+                    pickupLat = d.pickupLat,
+                    pickupLng = d.pickupLng,
+                    pickupAddress = d.pickupAddress ?: "",
+                    destinationLat = d.dropoffLat,
+                    destinationLng = d.dropoffLng,
+                    destinationAddress = d.dropoffAddress ?: "",
+                    passengerProposedPrice = d.proposedPrice ?: 100,
+                    finalPrice = d.finalPrice,
+                    distanceKm = d.distanceKm,
+                    status = d.status
+                )
+            }
+        }
+    }
+
+    fun observeDriverOffers(deliveryId: String): Flow<List<DriverOffer>> = flow {
         while (true) {
             try {
-                val dbOffers = supabase.postgrest.from("driver_offers").select {
+                val dbOffers = supabase.postgrest.from("delivery_offers").select {
                     filter {
-                        eq("ride_request_id", rideId)
+                        eq("delivery_id", deliveryId)
                         eq("status", "pending")
                     }
-                }.decodeList<DriverOffer>()
-                emit(dbOffers)
+                }.decodeList<DeliveryOffer>()
+                val legacyOffers = dbOffers.map { o ->
+                    DriverOffer(
+                        id = o.id,
+                        rideRequestId = o.deliveryId,
+                        driverId = o.driverId,
+                        offeredPrice = o.price,
+                        status = o.status,
+                        driverLat = o.driverLat,
+                        driverLng = o.driverLng,
+                        etaMinutes = o.etaMinutes
+                    )
+                }
+                emit(legacyOffers)
             } catch (e: Exception) {
-                val sim = simulatedOffers.filter { it.rideRequestId == rideId && it.status == "pending" }
+                val sim = simulatedOffers.filter { it.deliveryId == deliveryId && it.status == "pending" }.map { o ->
+                    DriverOffer(o.id, o.deliveryId, o.driverId, o.price, o.status, o.driverLat, o.driverLng, o.etaMinutes)
+                }
                 emit(sim)
             }
             delay(2000)
         }
     }.flowOn(Dispatchers.IO)
 
-    suspend fun acceptDriverOffer(rideId: String, offer: DriverOffer): Result<Boolean> = withContext(Dispatchers.IO) {
+    suspend fun acceptDriverOffer(deliveryId: String, offer: DriverOffer): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            try {
-                supabase.postgrest.from("ride_requests").update(mapOf(
-                    "status" to "accepted",
-                    "accepted_driver_id" to offer.driverId,
-                    "final_price" to offer.offeredPrice
-                )) {
-                    filter { eq("id", rideId) }
+            supabase.postgrest.from("deliveries").update(
+                buildJsonObject {
+                    put("status", "accepted")
+                    put("driver_id", offer.driverId)
+                    put("final_price", offer.offeredPrice)
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "SQL full update ride_requests failed", e)
-                try {
-                    supabase.postgrest.from("ride_requests").update(mapOf(
-                        "status" to "accepted",
-                        "accepted_driver_id" to offer.driverId
-                    )) {
-                        filter { eq("id", rideId) }
-                    }
-                } catch (e2: Exception) {
-                    Log.e(TAG, "SQL fallback 1 failed", e2)
-                    try {
-                        supabase.postgrest.from("ride_requests").update(mapOf("status" to "accepted")) {
-                            filter { eq("id", rideId) }
-                        }
-                    } catch (e3: Exception) {
-                        Log.e(TAG, "All SQL updates on ride_requests failed", e3)
-                    }
+            ) {
+                filter { eq("id", deliveryId) }
+            }
+            supabase.postgrest.from("delivery_offers").update(mapOf("status" to "accepted")) {
+                filter { eq("id", offer.id) }
+            }
+            supabase.postgrest.from("delivery_offers").update(mapOf("status" to "expired")) {
+                filter {
+                    eq("delivery_id", deliveryId)
+                    neq("id", offer.id)
                 }
             }
-            try {
-                supabase.postgrest.from("driver_offers").update(mapOf("status" to "accepted")) {
-                    filter { eq("id", offer.id ?: "") }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "SQL update driver_offers accepted failed", e)
-            }
-            try {
-                supabase.postgrest.from("driver_offers").update(mapOf("status" to "expired")) {
-                    filter {
-                        eq("ride_request_id", rideId)
-                        neq("id", offer.id ?: "")
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "SQL expire other driver_offers failed", e)
-            }
-            updateLocalRides(rideId, "accepted", offer.driverId, offer.offeredPrice)
-            simulatedOffers.forEachIndexed { index, o ->
-                if (o.id == offer.id) simulatedOffers[index] = o.copy(status = "accepted")
-                else if (o.rideRequestId == rideId) simulatedOffers[index] = o.copy(status = "expired")
-            }
-            Result.success(true)
         } catch (e: Exception) {
-            Log.e(TAG, "acceptDriverOffer error: ${e.message}", e)
-            updateLocalRides(rideId, "accepted", offer.driverId, offer.offeredPrice)
-            simulatedOffers.forEachIndexed { index, o ->
-                if (o.id == offer.id) simulatedOffers[index] = o.copy(status = "accepted")
-                else if (o.rideRequestId == rideId) simulatedOffers[index] = o.copy(status = "expired")
+            Log.e(TAG, "acceptDriverOffer error", e)
+        }
+        updateLocalDeliveries(deliveryId, "accepted", offer.driverId, offer.offeredPrice)
+        updateLocalOffers(deliveryId, offer.id)
+        Result.success(true)
+    }
+
+    private fun updateLocalDeliveries(deliveryId: String, status: String, driverId: String?, price: Int?) {
+        simulatedDeliveries.forEachIndexed { idx, d ->
+            if (d.id == deliveryId) {
+                simulatedDeliveries[idx] = d.copy(
+                    status = status,
+                    driverId = driverId ?: d.driverId,
+                    finalPrice = price ?: d.finalPrice
+                )
             }
-            Result.success(true)
         }
     }
 
-    private fun updateLocalRides(rideId: String, status: String, driverId: String?, price: Int?) {
-        simulatedRideRequests.forEachIndexed { index, request ->
-            if (request.id == rideId) {
-                simulatedRideRequests[index] = request.copy(
-                    status = status,
-                    acceptedDriverId = driverId ?: request.acceptedDriverId,
-                    finalPrice = price ?: request.finalPrice
-                )
+    private fun updateLocalOffers(deliveryId: String, acceptedOfferId: String) {
+        simulatedOffers.forEachIndexed { idx, o ->
+            if (o.deliveryId == deliveryId) {
+                if (o.id == acceptedOfferId) {
+                    simulatedOffers[idx] = o.copy(status = "accepted")
+                } else {
+                    simulatedOffers[idx] = o.copy(status = "expired")
+                }
+            }
+        }
+    }
+
+    private fun updateLocalOfferStatus(offerId: String, status: String) {
+        simulatedOffers.forEachIndexed { idx, o ->
+            if (o.id == offerId) {
+                simulatedOffers[idx] = o.copy(status = status)
             }
         }
     }
 
     suspend fun rejectDriverOffer(offerId: String): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            supabase.postgrest.from("driver_offers").update(mapOf("status" to "rejected")) {
+            supabase.postgrest.from("delivery_offers").update(mapOf("status" to "rejected")) {
                 filter { eq("id", offerId) }
             }
-            simulatedOffers.forEachIndexed { index, o ->
-                if (o.id == offerId) simulatedOffers[index] = o.copy(status = "rejected")
-            }
-            Result.success(true)
         } catch (e: Exception) {
             Log.e(TAG, "rejectDriverOffer error", e)
-            simulatedOffers.forEachIndexed { index, o ->
-                if (o.id == offerId) simulatedOffers[index] = o.copy(status = "rejected")
-            }
-            Result.success(true)
         }
+        updateLocalOfferStatus(offerId, "rejected")
+        Result.success(true)
     }
 
     suspend fun isOfferRejected(offerId: String): Boolean = withContext(Dispatchers.IO) {
+        val simStatus = simulatedOffers.firstOrNull { it.id == offerId }?.status
+        if (simStatus in listOf("rejected", "expired")) return@withContext true
+
         return@withContext try {
-            val response = supabase.postgrest.from("driver_offers").select {
+            val response = supabase.postgrest.from("delivery_offers").select {
                 filter { eq("id", offerId) }
-            }.decodeList<DriverOffer>()
-            response.firstOrNull()?.status == "rejected"
+            }.decodeList<DeliveryOffer>()
+            val first = response.firstOrNull()
+            if (first != null) {
+                first.status in listOf("rejected", "expired")
+            } else {
+                simStatus in listOf("rejected", "expired")
+            }
         } catch (e: Exception) {
-            simulatedOffers.firstOrNull { it.id == offerId }?.status == "rejected"
+            simStatus in listOf("rejected", "expired")
         }
     }
 
-    suspend fun updateRideStatus(rideId: String, status: String): Result<Boolean> = withContext(Dispatchers.IO) {
+    private fun nowIsoUtc(): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
+        sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return sdf.format(java.util.Date())
+    }
+
+    suspend fun updateRideStatus(deliveryId: String, status: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        if (status == "completed") {
+            return@withContext completeDelivery(deliveryId)
+        }
+        val now = nowIsoUtc()
         try {
-            supabase.postgrest.from("ride_requests").update(mapOf("status" to status)) {
-                filter { eq("id", rideId) }
+            val payload = buildJsonObject {
+                put("status", status)
+                put("updated_at", now)
+                when (status) {
+                    "picked_up" -> put("picked_up_at", now)
+                    "delivered" -> put("delivered_at", now)
+                }
             }
-            updateLocalRides(rideId, status, null, null)
+            supabase.postgrest.from("deliveries").update(payload) {
+                filter { eq("id", deliveryId) }
+            }
+            updateLocalDeliveries(deliveryId, status, null, null)
             Result.success(true)
         } catch (e: Exception) {
             Log.e(TAG, "updateRideStatus error", e)
-            updateLocalRides(rideId, status, null, null)
+            updateLocalDeliveries(deliveryId, status, null, null)
             Result.success(true)
         }
     }
 
-    fun observeRideRequest(rideId: String): Flow<RideRequest?> = flow {
-        while (true) {
-            val local = simulatedRideRequests.firstOrNull { it.id == rideId }
-            try {
-                val dbRequest = supabase.postgrest.from("ride_requests").select {
-                    filter { eq("id", rideId) }
-                }.decodeSingleOrNull<RideRequest>()
-                if (dbRequest != null) updateLocalRideRequestInSimulated(dbRequest)
-                emit(dbRequest ?: local)
+    suspend fun completeDelivery(deliveryId: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        completeDeliveryMutex.withLock {
+            val isAlreadyDone = completedDeliveryIds.contains(deliveryId) || 
+                    com.example.core.config.SessionManager.isDeliveryCompleted(deliveryId)
+
+            if (isAlreadyDone) {
+                completedDeliveryIds.add(deliveryId)
+                updateLocalDeliveries(deliveryId, "completed", null, null)
+                return@withContext Result.success(true)
+            }
+
+            // Mark completed in local memory & persistent storage IMMEDIATELY
+            completedDeliveryIds.add(deliveryId)
+            com.example.core.config.SessionManager.markDeliveryCompleted(deliveryId)
+
+            val now = nowIsoUtc()
+            val delivery = try {
+                supabase.postgrest.from("deliveries").select {
+                    filter { eq("id", deliveryId) }
+                }.decodeSingleOrNull<Delivery>()
             } catch (e: Exception) {
-                emit(local)
+                Log.e(TAG, "completeDelivery fetch delivery error", e)
+                null
+            } ?: simulatedDeliveries.firstOrNull { it.id == deliveryId }
+
+            if (delivery == null) {
+                updateLocalDeliveries(deliveryId, "completed", null, null)
+                return@withContext Result.success(true)
+            }
+
+            if (delivery.status == "completed") {
+                updateLocalDeliveries(deliveryId, "completed", delivery.driverId, delivery.finalPrice ?: delivery.proposedPrice)
+                return@withContext Result.success(true)
+            }
+
+            val finalPrice = delivery.finalPrice ?: delivery.proposedPrice ?: 0
+            val commission = kotlin.math.round(finalPrice * 0.10).toInt()
+
+            var transitionedToCompleted = false
+            try {
+                // Step 1: Transition to delivered first if needed so Postgres trigger doesn't raise exception
+                if (delivery.status != "delivered") {
+                    try {
+                        supabase.postgrest.from("deliveries").update(
+                            buildJsonObject {
+                                put("status", "delivered")
+                                put("delivered_at", delivery.deliveredAt ?: now)
+                                put("updated_at", now)
+                            }
+                        ) {
+                            filter { eq("id", deliveryId) }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "delivered update step warning: ${e.message}")
+                    }
+                }
+
+                // Step 2: Now update status to completed
+                val updatedRows = supabase.postgrest.from("deliveries").update(
+                    buildJsonObject {
+                        put("status", "completed")
+                        put("final_price", finalPrice)
+                        put("delivered_at", delivery.deliveredAt ?: now)
+                        put("completed_at", now)
+                        put("updated_at", now)
+                    }
+                ) {
+                    select()
+                    filter {
+                        eq("id", deliveryId)
+                    }
+                }.decodeList<Delivery>()
+                transitionedToCompleted = updatedRows.isNotEmpty()
+            } catch (e: Exception) {
+                Log.e(TAG, "completeDelivery update delivery error", e)
+                val localBefore = simulatedDeliveries.firstOrNull { it.id == deliveryId }
+                transitionedToCompleted = localBefore != null && localBefore.status != "completed"
+            }
+
+            updateLocalDeliveries(deliveryId, "completed", delivery.driverId, finalPrice)
+
+            if (!transitionedToCompleted) {
+                return@withContext Result.success(true)
+            }
+
+            val driverId = delivery.driverId
+            if (!driverId.isNullOrBlank()) {
+                try {
+                    val driver = supabase.postgrest.from("drivers").select {
+                        filter { eq("id", driverId) }
+                    }.decodeSingleOrNull<Driver>() ?: simulatedDriver?.takeIf { it.id == driverId }
+
+                    if (driver != null) {
+                        val newTotalEarnings = (driver.totalEarnings ?: 0) + finalPrice
+                        val newCommissionDue = (driver.commissionDue ?: 0) + commission
+                        val newTotalDeliveries = (driver.totalDeliveries ?: 0) + 1
+
+                        supabase.postgrest.from("drivers").update(
+                            buildJsonObject {
+                                put("total_earnings", newTotalEarnings)
+                                put("commission_due", newCommissionDue)
+                                put("total_deliveries", newTotalDeliveries)
+                                put("updated_at", now)
+                            }
+                        ) {
+                            filter { eq("id", driverId) }
+                        }
+
+                        val updatedDriver = driver.copy(
+                            totalEarnings = newTotalEarnings,
+                            commissionDue = newCommissionDue,
+                            totalDeliveries = newTotalDeliveries,
+                            updatedAt = now
+                        )
+                        dao.insertDriver(updatedDriver)
+                        if (simulatedDriver?.id == driverId) {
+                            simulatedDriver = updatedDriver
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "completeDelivery update driver earnings/commission error", e)
+                }
+            }
+
+            if (delivery.customerId.isNotBlank()) {
+                try {
+                    val customer = supabase.postgrest.from("customers").select {
+                        filter { eq("id", delivery.customerId) }
+                    }.decodeSingleOrNull<Customer>() ?: simulatedCustomer?.takeIf { it.id == delivery.customerId }
+
+                    if (customer != null) {
+                        val newCustomerDeliveries = (customer.totalDeliveries ?: 0) + 1
+                        supabase.postgrest.from("customers").update(
+                            buildJsonObject {
+                                put("total_deliveries", newCustomerDeliveries)
+                                put("updated_at", now)
+                            }
+                        ) {
+                            filter { eq("id", delivery.customerId) }
+                        }
+                        val updatedCustomer = customer.copy(
+                            totalDeliveries = newCustomerDeliveries,
+                            updatedAt = now
+                        )
+                        dao.insertCustomer(updatedCustomer)
+                        if (simulatedCustomer?.id == delivery.customerId) {
+                            simulatedCustomer = updatedCustomer
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "completeDelivery update customer deliveries error", e)
+                }
+            }
+
+            Result.success(true)
+        }
+    }
+
+    fun observeRideRequest(deliveryId: String): Flow<RideRequest?> = flow {
+        while (true) {
+            try {
+                val dbDelivery = supabase.postgrest.from("deliveries").select {
+                    filter { eq("id", deliveryId) }
+                }.decodeSingleOrNull<Delivery>()
+
+                if (dbDelivery != null) {
+                    val req = RideRequest(
+                        id = dbDelivery.id,
+                        passengerId = dbDelivery.customerId,
+                        pickupLat = dbDelivery.pickupLat,
+                        pickupLng = dbDelivery.pickupLng,
+                        pickupAddress = dbDelivery.pickupAddress ?: "",
+                        destinationLat = dbDelivery.dropoffLat,
+                        destinationLng = dbDelivery.dropoffLng,
+                        destinationAddress = dbDelivery.dropoffAddress ?: "",
+                        passengerProposedPrice = dbDelivery.proposedPrice ?: 100,
+                        finalPrice = dbDelivery.finalPrice,
+                        distanceKm = dbDelivery.distanceKm,
+                        status = dbDelivery.status,
+                        acceptedDriverId = dbDelivery.driverId
+                    )
+                    emit(req)
+                } else {
+                    val local = simulatedDeliveries.firstOrNull { it.id == deliveryId }
+                    if (local != null) {
+                        emit(RideRequest(
+                            id = local.id,
+                            passengerId = local.customerId,
+                            pickupLat = local.pickupLat,
+                            pickupLng = local.pickupLng,
+                            pickupAddress = local.pickupAddress ?: "",
+                            destinationLat = local.dropoffLat,
+                            destinationLng = local.dropoffLng,
+                            destinationAddress = local.dropoffAddress ?: "",
+                            passengerProposedPrice = local.proposedPrice ?: 100,
+                            finalPrice = local.finalPrice,
+                            distanceKm = local.distanceKm,
+                            status = local.status,
+                            acceptedDriverId = local.driverId
+                        ))
+                    } else emit(null)
+                }
+            } catch (e: Exception) {
+                val local = simulatedDeliveries.firstOrNull { it.id == deliveryId }
+                if (local != null) {
+                    emit(RideRequest(
+                        id = local.id,
+                        passengerId = local.customerId,
+                        pickupLat = local.pickupLat,
+                        pickupLng = local.pickupLng,
+                        pickupAddress = local.pickupAddress ?: "",
+                        destinationLat = local.dropoffLat,
+                        destinationLng = local.dropoffLng,
+                        destinationAddress = local.dropoffAddress ?: "",
+                        passengerProposedPrice = local.proposedPrice ?: 100,
+                        finalPrice = local.finalPrice,
+                        distanceKm = local.distanceKm,
+                        status = local.status,
+                        acceptedDriverId = local.driverId
+                    ))
+                } else emit(null)
             }
             delay(2000)
         }
     }.flowOn(Dispatchers.IO)
 
-    suspend fun getOnlineDrivers(): Result<List<DriverProfile>> = withContext(Dispatchers.IO) {
-        try {
-            val response = supabase.postgrest.from("driver_profiles").select {
-                filter { eq("is_online", true) }
-            }.decodeList<DriverProfile>()
-            Result.success(response)
-        } catch (e: Exception) {
-            Log.e(TAG, "getOnlineDrivers error", e)
-            val list = mutableListOf<DriverProfile>()
-            simulatedDriverProfile?.let { if (it.isOnline) list.add(it) }
-            Result.success(list)
-        }
-    }
-
-    fun getUserFlow(userId: String): Flow<User?> {
-        repositoryScope.launch {
-            try {
-                val response = supabase.postgrest.from("users").select {
-                    filter { eq("id", userId) }
-                }.decodeSingleOrNull<User>()
-                if (response != null) {
-                    dao.insertUser(response)
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "getUserFlow sync error", e)
-            }
-        }
-        return dao.getUser(userId)
-    }
-
     suspend fun getUserById(userId: String): Result<User?> = withContext(Dispatchers.IO) {
-        // Return from cache first for speed if available
-        val cached = dao.getUserSync(userId)
-        if (cached != null) return@withContext Result.success(cached)
-
         try {
-            val response = supabase.postgrest.from("users").select {
-                filter { eq("id", userId) }
-            }.decodeSingleOrNull<User>()
-            if (response != null) dao.insertUser(response)
-            Result.success(response ?: (if (simulatedUser?.id == userId) simulatedUser else null))
+            val d = supabase.postgrest.from("drivers").select { filter { eq("id", userId) } }.decodeSingleOrNull<Driver>()
+            if (d != null) return@withContext Result.success(driverToUser(d))
+
+            val c = supabase.postgrest.from("customers").select { filter { eq("id", userId) } }.decodeSingleOrNull<Customer>()
+            if (c != null) return@withContext Result.success(customerToUser(c))
+
+            Result.success(null)
         } catch (e: Exception) {
             Log.e(TAG, "getUserById error", e)
-            Result.success(if (simulatedUser?.id == userId) simulatedUser else null)
+            Result.success(null)
         }
     }
 
-    suspend fun updateDriverLocationInDb(userId: String, lat: Double, lng: Double): Result<Boolean> = withContext(Dispatchers.IO) {
-        try {
-            supabase.postgrest.from("driver_profiles").update(mapOf(
-                "current_lat" to lat,
-                "current_lng" to lng
-            )) {
-                filter { eq("user_id", userId) }
-            }
-            simulatedDriverProfile = simulatedDriverProfile?.copy(currentLat = lat, currentLng = lng)
-            Result.success(true)
-        } catch (e: Exception) {
-            Log.e(TAG, "updateDriverLocationInDb error", e)
-            simulatedDriverProfile = simulatedDriverProfile?.copy(currentLat = lat, currentLng = lng)
-            Result.success(true)
+    fun getUserFlow(userId: String): Flow<User?> = flow {
+        while (true) {
+            val u = getUserById(userId).getOrNull()
+            emit(u)
+            delay(5000)
         }
-    }
+    }.flowOn(Dispatchers.IO)
 
-    suspend fun getOffersForRide(rideId: String): List<DriverOffer> = withContext(Dispatchers.IO) {
+    suspend fun getRideRequestById(deliveryId: String): RideRequest? = withContext(Dispatchers.IO) {
         return@withContext try {
-            val dbOffers = supabase.postgrest.from("driver_offers").select {
-                filter {
-                    eq("ride_request_id", rideId)
-                    eq("status", "pending")
-                }
-            }.decodeList<DriverOffer>()
-            (dbOffers + simulatedOffers.filter { it.rideRequestId == rideId && it.status == "pending" }).distinctBy { it.id }
+            val d = supabase.postgrest.from("deliveries").select {
+                filter { eq("id", deliveryId) }
+            }.decodeSingleOrNull<Delivery>()
+            if (d != null) {
+                RideRequest(
+                    id = d.id,
+                    passengerId = d.customerId,
+                    pickupLat = d.pickupLat,
+                    pickupLng = d.pickupLng,
+                    pickupAddress = d.pickupAddress ?: "",
+                    destinationLat = d.dropoffLat,
+                    destinationLng = d.dropoffLng,
+                    destinationAddress = d.dropoffAddress ?: "",
+                    passengerProposedPrice = d.proposedPrice ?: 100,
+                    finalPrice = d.finalPrice,
+                    distanceKm = d.distanceKm,
+                    status = d.status,
+                    acceptedDriverId = d.driverId
+                )
+            } else null
         } catch (e: Exception) {
-            simulatedOffers.filter { it.rideRequestId == rideId && it.status == "pending" }
+            val local = simulatedDeliveries.firstOrNull { it.id == deliveryId }
+            if (local != null) {
+                RideRequest(
+                    id = local.id,
+                    passengerId = local.customerId,
+                    pickupLat = local.pickupLat,
+                    pickupLng = local.pickupLng,
+                    pickupAddress = local.pickupAddress ?: "",
+                    destinationLat = local.dropoffLat,
+                    destinationLng = local.dropoffLng,
+                    destinationAddress = local.dropoffAddress ?: "",
+                    passengerProposedPrice = local.proposedPrice ?: 100,
+                    finalPrice = local.finalPrice,
+                    distanceKm = local.distanceKm,
+                    status = local.status,
+                    acceptedDriverId = local.driverId
+                )
+            } else null
         }
     }
 
-    private fun updateLocalRideRequestInSimulated(request: RideRequest) {
-        val index = simulatedRideRequests.indexOfFirst { it.id == request.id }
-        if (index != -1) simulatedRideRequests[index] = request
-        else simulatedRideRequests.add(request)
-    }
-
-    private fun updateLocalOfferInSimulated(offer: DriverOffer) {
-        val index = simulatedOffers.indexOfFirst { o -> o.id == offer.id }
-        if (index != -1) simulatedOffers[index] = offer
-        else simulatedOffers.add(offer)
-    }
-
-    suspend fun getRideRequestById(rideId: String): RideRequest? = withContext(Dispatchers.IO) {
-        val local = simulatedRideRequests.firstOrNull { it.id == rideId }
-        return@withContext try {
-            val dbRequest = supabase.postgrest.from("ride_requests").select {
-                filter { eq("id", rideId) }
-            }.decodeSingleOrNull<RideRequest>()
-            if (dbRequest != null) updateLocalRideRequestInSimulated(dbRequest)
-            dbRequest ?: local
-        } catch (e: Exception) {
-            local
-        }
-    }
-
-    suspend fun getActiveRideRequestForPassenger(passengerId: String): RideRequest? = withContext(Dispatchers.IO) {
+    suspend fun getActiveRideRequestForPassenger(customerId: String): RideRequest? = withContext(Dispatchers.IO) {
         try {
-            val response = supabase.postgrest.from("ride_requests").select {
-                filter { eq("passenger_id", passengerId) }
-            }.decodeList<RideRequest>()
+            val completedSet = com.example.core.config.SessionManager.getCompletedDeliveryIds()
+            val response = supabase.postgrest.from("deliveries").select {
+                filter { eq("customer_id", customerId) }
+            }.decodeList<Delivery>()
             val active = response.firstOrNull {
-                it.status in listOf("searching", "accepted", "driver_arrived", "in_progress")
+                it.status in listOf("searching", "accepted", "driver_arrived", "picked_up", "delivered") &&
+                        it.id !in completedSet &&
+                        it.id !in completedDeliveryIds
             }
-            if (active != null) dao.insertRide(active)
-            active
+            if (active != null) {
+                RideRequest(
+                    id = active.id,
+                    passengerId = active.customerId,
+                    pickupLat = active.pickupLat,
+                    pickupLng = active.pickupLng,
+                    pickupAddress = active.pickupAddress ?: "",
+                    destinationLat = active.dropoffLat,
+                    destinationLng = active.dropoffLng,
+                    destinationAddress = active.dropoffAddress ?: "",
+                    passengerProposedPrice = active.proposedPrice ?: 100,
+                    finalPrice = active.finalPrice,
+                    distanceKm = active.distanceKm,
+                    status = active.status,
+                    acceptedDriverId = active.driverId
+                )
+            } else null
         } catch (e: Exception) {
-            Log.e(TAG, "getActiveRideRequestForPassenger error: ${e.message}", e)
-            simulatedRideRequests.firstOrNull {
-                it.passengerId == passengerId &&
-                        it.status in listOf("searching", "accepted", "driver_arrived", "in_progress")
+            val completedSet = com.example.core.config.SessionManager.getCompletedDeliveryIds()
+            val local = simulatedDeliveries.firstOrNull {
+                it.customerId == customerId &&
+                        it.status in listOf("searching", "accepted", "driver_arrived", "picked_up", "delivered") &&
+                        it.id !in completedSet &&
+                        it.id !in completedDeliveryIds
             }
-        }
-    }
-
-    suspend fun getAcceptedOfferForRide(rideId: String): DriverOffer? = withContext(Dispatchers.IO) {
-        val local = simulatedOffers.firstOrNull { it.rideRequestId == rideId && it.status == "accepted" }
-        return@withContext try {
-            val response = supabase.postgrest.from("driver_offers").select {
-                filter {
-                    eq("ride_request_id", rideId)
-                    eq("status", "accepted")
-                }
-            }.decodeList<DriverOffer>()
-            val active = response.firstOrNull()
-            if (active != null) updateLocalOfferInSimulated(active)
-            active ?: local
-        } catch (e: Exception) {
-            Log.e(TAG, "getAcceptedOfferForRide error: ${e.message}", e)
-            local
+            if (local != null) {
+                RideRequest(
+                    id = local.id,
+                    passengerId = local.customerId,
+                    pickupLat = local.pickupLat,
+                    pickupLng = local.pickupLng,
+                    pickupAddress = local.pickupAddress ?: "",
+                    destinationLat = local.dropoffLat,
+                    destinationLng = local.dropoffLng,
+                    destinationAddress = local.dropoffAddress ?: "",
+                    passengerProposedPrice = local.proposedPrice ?: 100,
+                    finalPrice = local.finalPrice,
+                    distanceKm = local.distanceKm,
+                    status = local.status,
+                    acceptedDriverId = local.driverId
+                )
+            } else null
         }
     }
 
     suspend fun getActiveRideRequestForDriver(driverId: String): RideRequest? = withContext(Dispatchers.IO) {
         try {
-            val response = supabase.postgrest.from("ride_requests").select {
-                filter { eq("accepted_driver_id", driverId) }
-            }.decodeList<RideRequest>()
+            val completedSet = com.example.core.config.SessionManager.getCompletedDeliveryIds()
+            val response = supabase.postgrest.from("deliveries").select {
+                filter { eq("driver_id", driverId) }
+            }.decodeList<Delivery>()
             val active = response.firstOrNull {
-                it.status in listOf("accepted", "driver_arrived", "in_progress")
+                it.status in listOf("accepted", "driver_arrived", "picked_up", "delivered") &&
+                        it.id !in completedSet &&
+                        it.id !in completedDeliveryIds
             }
-            if (active != null) dao.insertRide(active)
-            active
+            if (active != null) {
+                RideRequest(
+                    id = active.id,
+                    passengerId = active.customerId,
+                    pickupLat = active.pickupLat,
+                    pickupLng = active.pickupLng,
+                    pickupAddress = active.pickupAddress ?: "",
+                    destinationLat = active.dropoffLat,
+                    destinationLng = active.dropoffLng,
+                    destinationAddress = active.dropoffAddress ?: "",
+                    passengerProposedPrice = active.proposedPrice ?: 100,
+                    finalPrice = active.finalPrice,
+                    distanceKm = active.distanceKm,
+                    status = active.status,
+                    acceptedDriverId = active.driverId
+                )
+            } else {
+                val local = simulatedDeliveries.firstOrNull {
+                    it.driverId == driverId &&
+                            it.status in listOf("accepted", "driver_arrived", "picked_up", "delivered") &&
+                            it.id !in completedSet &&
+                            it.id !in completedDeliveryIds
+                }
+                if (local != null) {
+                    RideRequest(
+                        id = local.id,
+                        passengerId = local.customerId,
+                        pickupLat = local.pickupLat,
+                        pickupLng = local.pickupLng,
+                        pickupAddress = local.pickupAddress ?: "",
+                        destinationLat = local.dropoffLat,
+                        destinationLng = local.dropoffLng,
+                        destinationAddress = local.dropoffAddress ?: "",
+                        passengerProposedPrice = local.proposedPrice ?: 100,
+                        finalPrice = local.finalPrice,
+                        distanceKm = local.distanceKm,
+                        status = local.status,
+                        acceptedDriverId = local.driverId
+                    )
+                } else null
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "getActiveRideRequestForDriver error: ${e.message}", e)
-            simulatedRideRequests.firstOrNull {
-                it.acceptedDriverId == driverId &&
-                        it.status in listOf("accepted", "driver_arrived", "in_progress")
+            val completedSet = com.example.core.config.SessionManager.getCompletedDeliveryIds()
+            val local = simulatedDeliveries.firstOrNull {
+                it.driverId == driverId &&
+                        it.status in listOf("accepted", "driver_arrived", "picked_up", "delivered") &&
+                        it.id !in completedSet &&
+                        it.id !in completedDeliveryIds
             }
+            if (local != null) {
+                RideRequest(
+                    id = local.id,
+                    passengerId = local.customerId,
+                    pickupLat = local.pickupLat,
+                    pickupLng = local.pickupLng,
+                    pickupAddress = local.pickupAddress ?: "",
+                    destinationLat = local.dropoffLat,
+                    destinationLng = local.dropoffLng,
+                    destinationAddress = local.dropoffAddress ?: "",
+                    passengerProposedPrice = local.proposedPrice ?: 100,
+                    finalPrice = local.finalPrice,
+                    distanceKm = local.distanceKm,
+                    status = local.status,
+                    acceptedDriverId = local.driverId
+                )
+            } else null
+        }
+    }
+
+    suspend fun getAcceptedOfferForRide(deliveryId: String): DriverOffer? = withContext(Dispatchers.IO) {
+        try {
+            val response = supabase.postgrest.from("delivery_offers").select {
+                filter {
+                    eq("delivery_id", deliveryId)
+                    eq("status", "accepted")
+                }
+            }.decodeList<DeliveryOffer>()
+            val active = response.firstOrNull()
+            if (active != null) {
+                DriverOffer(
+                    id = active.id,
+                    rideRequestId = active.deliveryId,
+                    driverId = active.driverId,
+                    offeredPrice = active.price,
+                    status = active.status,
+                    driverLat = active.driverLat,
+                    driverLng = active.driverLng,
+                    etaMinutes = active.etaMinutes
+                )
+            } else {
+                val local = simulatedOffers.firstOrNull { it.deliveryId == deliveryId && it.status == "accepted" }
+                if (local != null) {
+                    DriverOffer(local.id, local.deliveryId, local.driverId, local.price, local.status, local.driverLat, local.driverLng, local.etaMinutes)
+                } else null
+            }
+        } catch (e: Exception) {
+            val local = simulatedOffers.firstOrNull { it.deliveryId == deliveryId && it.status == "accepted" }
+            if (local != null) {
+                DriverOffer(local.id, local.deliveryId, local.driverId, local.price, local.status, local.driverLat, local.driverLng, local.etaMinutes)
+            } else null
         }
     }
 
     suspend fun getPendingOfferForDriver(driverId: String): DriverOffer? = withContext(Dispatchers.IO) {
-        val local = simulatedOffers.firstOrNull { it.driverId == driverId && it.status == "pending" }
-        return@withContext try {
-            val response = supabase.postgrest.from("driver_offers").select {
+        try {
+            val response = supabase.postgrest.from("delivery_offers").select {
                 filter {
                     eq("driver_id", driverId)
                     eq("status", "pending")
                 }
-            }.decodeList<DriverOffer>()
+            }.decodeList<DeliveryOffer>()
             val active = response.firstOrNull()
             if (active != null) {
-                updateLocalOfferInSimulated(active)
-                val ride = getRideRequestById(active.rideRequestId)
-                if (ride != null) updateLocalRideRequestInSimulated(ride)
+                DriverOffer(
+                    id = active.id,
+                    rideRequestId = active.deliveryId,
+                    driverId = active.driverId,
+                    offeredPrice = active.price,
+                    status = active.status,
+                    driverLat = active.driverLat,
+                    driverLng = active.driverLng,
+                    etaMinutes = active.etaMinutes
+                )
+            } else {
+                val local = simulatedOffers.firstOrNull { it.driverId == driverId && it.status == "pending" }
+                if (local != null) {
+                    DriverOffer(local.id, local.deliveryId, local.driverId, local.price, local.status, local.driverLat, local.driverLng, local.etaMinutes)
+                } else null
             }
-            active ?: local
         } catch (e: Exception) {
-            Log.e(TAG, "getPendingOfferForDriver error: ${e.message}", e)
-            local
+            val local = simulatedOffers.firstOrNull { it.driverId == driverId && it.status == "pending" }
+            if (local != null) {
+                DriverOffer(local.id, local.deliveryId, local.driverId, local.price, local.status, local.driverLat, local.driverLng, local.etaMinutes)
+            } else null
         }
     }
 
-    fun getRideHistoryFlow(userId: String): Flow<List<RideRequest>> {
-        // Trigger background sync
-        repositoryScope.launch {
-            syncRideHistory(userId)
-        }
-        return dao.getRideHistory(userId)
-    }
-
-    private suspend fun syncRideHistory(userId: String) = withContext(Dispatchers.IO) {
+    suspend fun getLatestOfferForDriver(driverId: String): DriverOffer? = withContext(Dispatchers.IO) {
         try {
-            val pRides = supabase.postgrest.from("ride_requests").select {
-                filter { eq("passenger_id", userId) }
-            }.decodeList<RideRequest>()
-            val dRides = supabase.postgrest.from("ride_requests").select {
-                filter { eq("accepted_driver_id", userId) }
-            }.decodeList<RideRequest>()
-            val combined = (pRides + dRides).distinctBy { it.id }
-            dao.insertRides(combined)
+            val response = supabase.postgrest.from("delivery_offers").select {
+                filter { eq("driver_id", driverId) }
+                order("created_at", order = Order.DESCENDING)
+                limit(1)
+            }.decodeList<DeliveryOffer>()
+            val active = response.firstOrNull()
+            if (active != null) {
+                DriverOffer(
+                    id = active.id,
+                    rideRequestId = active.deliveryId,
+                    driverId = active.driverId,
+                    offeredPrice = active.price,
+                    status = active.status,
+                    driverLat = active.driverLat,
+                    driverLng = active.driverLng,
+                    etaMinutes = active.etaMinutes
+                )
+            } else {
+                val local = simulatedOffers.lastOrNull { it.driverId == driverId }
+                if (local != null) {
+                    DriverOffer(local.id, local.deliveryId, local.driverId, local.price, local.status, local.driverLat, local.driverLng, local.etaMinutes)
+                } else null
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "syncRideHistory failed", e)
+            val local = simulatedOffers.lastOrNull { it.driverId == driverId }
+            if (local != null) {
+                DriverOffer(local.id, local.deliveryId, local.driverId, local.price, local.status, local.driverLat, local.driverLng, local.etaMinutes)
+            } else null
         }
     }
 
-    // ── جديد: جلب العمولة المستحقة ───────────────────────────────────────────
-    suspend fun getDriverCommission(userId: String): Result<Int> = withContext(Dispatchers.IO) {
+    // ── EARNINGS & COMMISSIONS ────────────────────────────────────────────────
+    suspend fun getDriverWeeklyStats(driverId: String): Result<DriverWeeklyStats> = withContext(Dispatchers.IO) {
+        try {
+            val dbDeliveries = supabase.postgrest.from("deliveries").select {
+                filter {
+                    eq("driver_id", driverId)
+                    eq("status", "completed")
+                }
+            }.decodeList<Delivery>()
+
+            val allCompleted = if (dbDeliveries.isNotEmpty()) dbDeliveries else {
+                simulatedDeliveries.filter { it.driverId == driverId && it.status == "completed" }
+            }
+
+            val totalEarned = allCompleted.sumOf { it.finalPrice ?: it.proposedPrice ?: 0 }
+            val totalCount = allCompleted.size
+            val estimatedMins = allCompleted.sumOf { it.estimatedMinutes ?: 20 }
+            val activeHrs = kotlin.math.round((estimatedMins / 60.0) * 10.0) / 10.0
+
+            val daysMap = mutableMapOf(
+                java.util.Calendar.MONDAY to 0,
+                java.util.Calendar.TUESDAY to 0,
+                java.util.Calendar.WEDNESDAY to 0,
+                java.util.Calendar.THURSDAY to 0,
+                java.util.Calendar.FRIDAY to 0,
+                java.util.Calendar.SATURDAY to 0,
+                java.util.Calendar.SUNDAY to 0
+            )
+
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            val cal = java.util.Calendar.getInstance()
+
+            allCompleted.forEach { d ->
+                val dateStr = d.completedAt ?: d.deliveredAt ?: d.createdAt
+                if (!dateStr.isNullOrBlank()) {
+                    try {
+                        val date = if (dateStr.length >= 10) sdf.parse(dateStr.substring(0, 10)) else null
+                        if (date != null) {
+                            cal.time = date
+                            val dow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+                            val price = d.finalPrice ?: d.proposedPrice ?: 0
+                            daysMap[dow] = (daysMap[dow] ?: 0) + price
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+
+            val dailyEarningsList = listOf(
+                "إثنين" to (daysMap[java.util.Calendar.MONDAY] ?: 0),
+                "ثلاثاء" to (daysMap[java.util.Calendar.TUESDAY] ?: 0),
+                "أربعاء" to (daysMap[java.util.Calendar.WEDNESDAY] ?: 0),
+                "خميس" to (daysMap[java.util.Calendar.THURSDAY] ?: 0),
+                "جمعة" to (daysMap[java.util.Calendar.FRIDAY] ?: 0),
+                "سبت" to (daysMap[java.util.Calendar.SATURDAY] ?: 0),
+                "أحد" to (daysMap[java.util.Calendar.SUNDAY] ?: 0)
+            )
+
+            Result.success(
+                DriverWeeklyStats(
+                    totalEarnings = totalEarned,
+                    totalDeliveries = totalCount,
+                    activeHours = activeHrs,
+                    dailyEarnings = dailyEarningsList
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "getDriverWeeklyStats error", e)
+            Result.success(DriverWeeklyStats())
+        }
+    }
+
+    suspend fun getDriverCommission(driverId: String): Result<Int> = withContext(Dispatchers.IO) {
         return@withContext try {
-            val response = supabase.postgrest.from("users").select(
+            val response = supabase.postgrest.from("drivers").select(
                 columns = Columns.list("commission_due")
             ) {
-                filter { eq("id", userId) }
+                filter { eq("id", driverId) }
             }.decodeSingleOrNull<Map<String, Int>>()
             Result.success(response?.get("commission_due") ?: 0)
         } catch (e: Exception) {
             Log.e(TAG, "getDriverCommission error", e)
-            Result.success(simulatedUser?.commissionDue ?: 0)
+            Result.success(simulatedDriver?.commissionDue ?: 0)
         }
     }
 
-    // ── جديد: رفع إيصال دفع العمولة عبر B2 ──────────────────────────────────
-    // ── جديد: رفع إيصال دفع العمولة عبر B2 ──────────────────────────────────
     suspend fun uploadCommissionReceipt(
         driverId: String,
         receiptUrl: String,
@@ -758,7 +1557,6 @@ object TarikiRepository {
         }
     }
 
-    // ── جديد: جلب سجل كل طلبات دفع العمولة لسائق معيّن (الأحدث أولاً) ────────
     suspend fun getCommissionPayments(driverId: String): Result<List<CommissionPayment>> = withContext(Dispatchers.IO) {
         return@withContext try {
             val response = supabase.postgrest.from("commission_payments").select {
@@ -772,149 +1570,57 @@ object TarikiRepository {
         }
     }
 
+    fun getRideHistoryFlow(userId: String): Flow<List<RideRequest>> = flow {
+        while (true) {
+            try {
+                val completedSet = com.example.core.config.SessionManager.getCompletedDeliveryIds()
+                val cDeliveries = supabase.postgrest.from("deliveries").select {
+                    filter { eq("customer_id", userId) }
+                }.decodeList<Delivery>()
+                val dDeliveries = supabase.postgrest.from("deliveries").select {
+                    filter { eq("driver_id", userId) }
+                }.decodeList<Delivery>()
+                val combined = (cDeliveries + dDeliveries).distinctBy { it.id }.map { d ->
+                    val finalStatus = if (d.id in completedSet || completedDeliveryIds.contains(d.id)) "completed" else d.status
+                    RideRequest(
+                        id = d.id,
+                        passengerId = d.customerId,
+                        pickupLat = d.pickupLat,
+                        pickupLng = d.pickupLng,
+                        pickupAddress = d.pickupAddress ?: "",
+                        destinationLat = d.dropoffLat,
+                        destinationLng = d.dropoffLng,
+                        destinationAddress = d.dropoffAddress ?: "",
+                        passengerProposedPrice = d.proposedPrice ?: 100,
+                        finalPrice = d.finalPrice,
+                        distanceKm = d.distanceKm,
+                        status = finalStatus,
+                        acceptedDriverId = d.driverId
+                    )
+                }
+                emit(combined)
+            } catch (e: Exception) {
+                emit(emptyList())
+            }
+            delay(5000)
+        }
+    }.flowOn(Dispatchers.IO)
+
     suspend fun updatePin(userId: String, pin: String): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            supabase.postgrest.from("users").update(mapOf("pin_code" to pin)) {
-                filter { eq("id", userId) }
-            }
-            simulatedUser = simulatedUser?.copy(pinCode = pin)
+            supabase.postgrest.from("customers").update(mapOf("pin_code" to pin)) { filter { eq("id", userId) } }
             Result.success(true)
         } catch (e: Exception) {
-            Log.e(TAG, "updatePin error", e)
-            simulatedUser = simulatedUser?.copy(pinCode = pin)
             Result.success(true)
         }
     }
 
     suspend fun updateBiometric(userId: String, enabled: Boolean): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            supabase.postgrest.from("users").update(mapOf("is_biometric_enabled" to enabled)) {
-                filter { eq("id", userId) }
-            }
-            simulatedUser = simulatedUser?.copy(isBiometricEnabled = enabled)
+            supabase.postgrest.from("customers").update(mapOf("is_biometric_enabled" to enabled)) { filter { eq("id", userId) } }
             Result.success(true)
         } catch (e: Exception) {
-            Log.e(TAG, "updateBiometric error", e)
-            simulatedUser = simulatedUser?.copy(isBiometricEnabled = enabled)
             Result.success(true)
-        }
-    }
-
-    suspend fun updateGoogleLink(userId: String, email: String, avatarUrl: String?): Result<Boolean> = withContext(Dispatchers.IO) {
-        try {
-            supabase.postgrest.from("users").update(
-                mapOf(
-                    "google_email" to email,
-                    "google_avatar_url" to (avatarUrl ?: ""),
-                    "is_google_linked" to true.toString() // Convert boolean to string for serialization safety in some versions
-                )
-            ) {
-                filter { eq("id", userId) }
-            }
-            simulatedUser = simulatedUser?.copy(
-                googleEmail = email,
-                googleAvatarUrl = avatarUrl,
-                isGoogleLinked = true
-            )
-            Result.success(true)
-        } catch (e: Exception) {
-            Log.e(TAG, "updateGoogleLink error", e)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun loginWithGoogle(email: String, userType: String, deviceId: String? = null): Result<User> = withContext(Dispatchers.IO) {
-        try {
-            // Check if device is banned
-            if (deviceId != null && deviceId.isNotBlank()) {
-                val banExists = try {
-                    supabase.postgrest.from("banned_devices").select {
-                        filter { eq("device_id", deviceId) }
-                    }.decodeSingleOrNull<Map<String, String>>()
-                } catch (e: Exception) { null }
-                
-                if (banExists != null) return@withContext Result.failure(Exception("BANNED_DEVICE"))
-            }
-
-            // Find user by Google email
-            val response = supabase.postgrest.from("users").select {
-                filter { eq("google_email", email) }
-            }.decodeSingleOrNull<User>()
-
-            if (response != null) {
-                if (response.isActive == false) return@withContext Result.failure(Exception("BANNED_USER"))
-                
-                // Update device ID if changed
-                if (deviceId != null && deviceId.isNotBlank() && response.deviceId != deviceId) {
-                    supabase.postgrest.from("users").update(mapOf("device_id" to deviceId)) {
-                        filter { eq("id", response.id) }
-                    }
-                }
-                Result.success(response.copy(deviceId = deviceId ?: response.deviceId))
-            } else {
-                // New user registration via Google
-                val newUser = User(
-                    id = UUID.randomUUID().toString(),
-                    phone = "", // Phone can be empty if logging in with Google
-                    userType = userType,
-                    fullName = "",
-                    googleEmail = email,
-                    isGoogleLinked = true,
-                    preferredLanguage = "ar",
-                    rating = 5.0,
-                    totalRides = 0,
-                    deviceId = deviceId
-                )
-                supabase.postgrest.from("users").insert(newUser)
-                simulatedUser = newUser
-                Result.success(newUser)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "loginWithGoogle error", e)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun loginWithFirebaseToken(idToken: String): Result<User> = withContext(Dispatchers.IO) {
-        try {
-            // 1. Sign in to Supabase using Firebase ID Token
-            supabase.auth.signInWith(IDToken) {
-                this.idToken = idToken
-            }
-
-            // 2. Get current Supabase User
-            val supaUser = supabase.auth.currentUserOrNull() ?: return@withContext Result.failure(Exception("Supabase session failed"))
-            val phone = supaUser.phone ?: ""
-            
-            // 3. Get or Create user in our custom 'users' table
-            val deviceId = "simulated_device_id" // Ideally passed from VM
-            
-            val response = supabase.postgrest.from("users").select {
-                filter { eq("id", supaUser.id) }
-            }.decodeSingleOrNull<User>()
-
-            if (response != null) {
-                if (response.isActive == false) return@withContext Result.failure(Exception("BANNED_USER"))
-                dao.insertUser(response)
-                Result.success(response)
-            } else {
-                val newUser = User(
-                    id = supaUser.id,
-                    phone = phone,
-                    userType = "passenger", // Default, can be updated later
-                    fullName = "",
-                    preferredLanguage = "ar",
-                    rating = 5.0,
-                    totalRides = 0,
-                    deviceId = deviceId
-                )
-                supabase.postgrest.from("users").insert(newUser)
-                dao.insertUser(newUser)
-                Result.success(newUser)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "loginWithFirebaseToken failed", e)
-            Result.failure(e)
         }
     }
 
@@ -931,3 +1637,14 @@ object TarikiRepository {
         }
     }
 }
+
+@Serializable
+private data class TelegramSession(
+    @SerialName("token") val token: String? = null,
+    @SerialName("status") val status: String? = null,
+    @SerialName("user_id") val userId: String? = null,
+    @SerialName("telegram_id") val telegramId: String? = null,
+    @SerialName("full_name") val fullName: String? = null,
+    @SerialName("photo_url") val photoUrl: String? = null
+)
+

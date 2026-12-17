@@ -3,6 +3,11 @@ package com.example.navigation
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -32,6 +38,7 @@ import com.example.core.config.SessionManager
 import com.example.data.models.AppUpdate
 import com.example.data.repository.TarikiRepository
 import com.example.ui.theme.TarikiTheme
+import com.example.presentation.auth.AuthWelcomeScreen
 import com.example.presentation.auth.PhoneNumberScreen
 import com.example.presentation.auth.UserVerificationScreen
 import com.example.presentation.driver.DriverHomeScreen
@@ -47,6 +54,44 @@ import com.example.presentation.setup.PinBiometricSetupScreen
 import com.example.presentation.setup.ProfileSetupScreen
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+// ───────────── إعدادات حركة الانتقال بين الصفحات ─────────────
+private const val NAV_DURATION = 340
+private const val NAV_FADE_IN = 280
+private const val NAV_FADE_OUT = 200
+private val NavEasing = FastOutSlowInEasing
+
+/** الانتقال إلى الأمام: الصفحة الجديدة تنزلق من الجهة النهائية للاتجاه الحالي */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.profileEnter() =
+    slideIntoContainer(
+        towards = AnimatedContentTransitionScope.SlideDirection.Start,
+        animationSpec = tween(NAV_DURATION, easing = NavEasing),
+        initialOffset = { it / 6 }
+    ) + fadeIn(tween(NAV_FADE_IN, easing = NavEasing))
+
+/** عند الرجوع: الملف الشخصي ينزلق للخارج بنفس الاتجاه الذي دخل منه */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.profilePopExit() =
+    slideOutOfContainer(
+        towards = AnimatedContentTransitionScope.SlideDirection.End,
+        animationSpec = tween(NAV_DURATION, easing = NavEasing),
+        targetOffset = { it / 6 }
+    ) + fadeOut(tween(NAV_FADE_OUT, easing = NavEasing))
+
+/** الصفحة الرئيسية للسائق تتراجع قليلاً للخلف عند فتح الملف الشخصي */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.homeExit() =
+    slideOutOfContainer(
+        towards = AnimatedContentTransitionScope.SlideDirection.Start,
+        animationSpec = tween(NAV_DURATION, easing = NavEasing),
+        targetOffset = { it / 10 }
+    ) + fadeOut(tween(NAV_FADE_OUT, easing = NavEasing))
+
+/** وعند الرجوع تعود الرئيسية من نفس الجهة */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.homePopEnter() =
+    slideIntoContainer(
+        towards = AnimatedContentTransitionScope.SlideDirection.End,
+        animationSpec = tween(NAV_DURATION, easing = NavEasing),
+        initialOffset = { it / 10 }
+    ) + fadeIn(tween(NAV_FADE_IN, easing = NavEasing))
 
 @Composable
 fun TarikiNavGraph() {
@@ -81,7 +126,7 @@ fun TarikiNavGraph() {
     ) {
         TarikiTheme(darkTheme = isDark) {
             
-            var startDestination by remember { mutableStateOf("phone_number") }
+            var startDestination by remember { mutableStateOf("welcome") }
             var appUpdate by remember { mutableStateOf<AppUpdate?>(null) }
             var isUserBlocked by remember { mutableStateOf(false) }
 
@@ -207,11 +252,35 @@ fun TarikiNavGraph() {
 
             NavHost(
                 navController = navController,
-                startDestination = startDestination
+                startDestination = startDestination,
+                // انتقال افتراضي هادئ لباقي الشاشات (تلاشي فقط)
+                enterTransition = { fadeIn(tween(NAV_FADE_IN, easing = NavEasing)) },
+                exitTransition = { fadeOut(tween(NAV_FADE_OUT, easing = NavEasing)) },
+                popEnterTransition = { fadeIn(tween(NAV_FADE_IN, easing = NavEasing)) },
+                popExitTransition = { fadeOut(tween(NAV_FADE_OUT, easing = NavEasing)) }
             ) {
-                composable("phone_number") {
+                composable("welcome") {
+                    AuthWelcomeScreen(
+                        onSocialLoginDone = { userType ->
+                            navController.navigate("phone_number?userType=$userType")
+                        },
+                        authViewModel = authViewModel
+                    )
+                }
+
+                composable(
+                    route = "phone_number?userType={userType}",
+                    arguments = listOf(
+                        navArgument("userType") {
+                            type = NavType.StringType
+                            defaultValue = "passenger"
+                        }
+                    )
+                ) { backStackEntry ->
+                    val initialUserType = backStackEntry.arguments?.getString("userType") ?: "passenger"
                     PhoneNumberScreen(
                         currentLanguageCode = currentLanguageCode,
+                        initialUserType = initialUserType,
                         onLanguageSelected = { nextLang ->
                             LanguageUtils.saveLanguage(context, nextLang)
                             (context as? Activity)?.recreate()
@@ -257,14 +326,23 @@ fun TarikiNavGraph() {
                 ) { backStackEntry ->
                     val phone = backStackEntry.arguments?.getString("phone") ?: ""
                     val userType = backStackEntry.arguments?.getString("userType") ?: "passenger"
+                    val lastAuthProvider by authViewModel.lastAuthProvider.collectAsState()
                     ProfileSetupScreen(
                         phone = phone,
                         userType = userType,
                         onNavigateToHome = { p, u ->
-                            navController.navigate("google_setup/$p/$u")
+                            if (lastAuthProvider == "google") {
+                                navController.navigate("pin_biometric_setup/$p/$u")
+                            } else {
+                                navController.navigate("google_setup/$p/$u")
+                            }
                         },
                         onNavigateToCarSetup = { p ->
-                            navController.navigate("google_setup/$p/driver")
+                            if (lastAuthProvider == "google") {
+                                navController.navigate("pin_biometric_setup/$p/driver")
+                            } else {
+                                navController.navigate("google_setup/$p/driver")
+                            }
                         }
                     )
                 }
@@ -278,14 +356,23 @@ fun TarikiNavGraph() {
                 ) { backStackEntry ->
                     val phone = backStackEntry.arguments?.getString("phone") ?: ""
                     val userType = backStackEntry.arguments?.getString("userType") ?: "passenger"
+                    val lastAuthProvider by authViewModel.lastAuthProvider.collectAsState()
 
-                    GoogleSetupScreen(
-                        phone = phone,
-                        userType = userType,
-                        onComplete = {
-                            navController.navigate("pin_biometric_setup/$phone/$userType")
+                    if (lastAuthProvider == "google") {
+                        LaunchedEffect(Unit) {
+                            navController.navigate("pin_biometric_setup/$phone/$userType") {
+                                popUpTo("google_setup/$phone/$userType") { inclusive = true }
+                            }
                         }
-                    )
+                    } else {
+                        GoogleSetupScreen(
+                            phone = phone,
+                            userType = userType,
+                            onComplete = {
+                                navController.navigate("pin_biometric_setup/$phone/$userType")
+                            }
+                        )
+                    }
                 }
 
                 composable(
@@ -333,7 +420,16 @@ fun TarikiNavGraph() {
                     arguments = listOf(
                         navArgument("phone") { type = NavType.StringType },
                         navArgument("userType") { type = NavType.StringType }
-                    )
+                    ),
+                    // الرئيسية تتراجع قليلاً عند فتح الملف الشخصي، وتعود بسلاسة عند الرجوع
+                    exitTransition = {
+                        if (targetState.destination.route == "profile_view") homeExit()
+                        else fadeOut(tween(NAV_FADE_OUT, easing = NavEasing))
+                    },
+                    popEnterTransition = {
+                        if (initialState.destination.route == "profile_view") homePopEnter()
+                        else fadeIn(tween(NAV_FADE_IN, easing = NavEasing))
+                    }
                 ) { backStackEntry ->
                     val phone = backStackEntry.arguments?.getString("phone") ?: ""
                     val userType = backStackEntry.arguments?.getString("userType") ?: "passenger"
@@ -365,7 +461,12 @@ fun TarikiNavGraph() {
                     }
                 }
 
-                composable("profile_view") {
+                composable(
+                    route = "profile_view",
+                    // الملف الشخصي ينزلق من الجهة النهائية ويرجع بنفس الحركة معكوسة
+                    enterTransition = { profileEnter() },
+                    popExitTransition = { profilePopExit() }
+                ) {
                     ProfileScreen(
                         onBack = {
                             navController.navigateUp()

@@ -8,13 +8,15 @@ import com.example.data.models.*
 
 @Database(
     entities = [
-        User::class,
-        DriverProfile::class,
-        RideRequest::class,
-        DriverOffer::class,
+        Customer::class,
+        Driver::class,
+        Delivery::class,
+        DeliveryOffer::class,
+        DeliveryPackage::class,
+        Rating::class,
         CommissionPayment::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class TarikiDatabase : RoomDatabase() {

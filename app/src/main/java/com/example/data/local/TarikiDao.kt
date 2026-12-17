@@ -4,43 +4,71 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import com.example.data.models.DriverProfile
-import com.example.data.models.RideRequest
-import com.example.data.models.User
+import com.example.data.models.*
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TarikiDao {
-    // User
-    @Query("SELECT * FROM users WHERE id = :userId")
-    fun getUser(userId: String): Flow<User?>
+    // Customer
+    @Query("SELECT * FROM customers WHERE id = :id")
+    fun getCustomer(id: String): Flow<Customer?>
 
-    @Query("SELECT * FROM users WHERE id = :userId")
-    suspend fun getUserSync(userId: String): User?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertUser(user: User)
-
-    // Ride History
-    @Query("SELECT * FROM ride_requests WHERE passengerId = :userId OR acceptedDriverId = :userId ORDER BY createdAt DESC")
-    fun getRideHistory(userId: String): Flow<List<RideRequest>>
-
-    @Query("SELECT * FROM ride_requests WHERE id = :rideId")
-    fun getRide(rideId: String): Flow<RideRequest?>
+    @Query("SELECT * FROM customers WHERE id = :id")
+    suspend fun getCustomerSync(id: String): Customer?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRide(ride: RideRequest)
+    suspend fun insertCustomer(customer: Customer)
+
+    // Driver
+    @Query("SELECT * FROM drivers WHERE id = :id")
+    fun getDriver(id: String): Flow<Driver?>
+
+    @Query("SELECT * FROM drivers WHERE id = :id")
+    suspend fun getDriverSync(id: String): Driver?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRides(rides: List<RideRequest>)
+    suspend fun insertDriver(driver: Driver)
 
-    // Driver Profile
-    @Query("SELECT * FROM driver_profiles WHERE userId = :userId")
-    fun getDriverProfile(userId: String): Flow<DriverProfile?>
+    // Delivery
+    @Query("SELECT * FROM deliveries WHERE customer_id = :userId OR driver_id = :userId ORDER BY created_at DESC")
+    fun getDeliveryHistory(userId: String): Flow<List<Delivery>>
+
+    @Query("SELECT * FROM deliveries WHERE id = :deliveryId")
+    fun getDelivery(deliveryId: String): Flow<Delivery?>
+
+    @Query("SELECT * FROM deliveries WHERE id = :deliveryId")
+    suspend fun getDeliverySync(deliveryId: String): Delivery?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertDriverProfile(profile: DriverProfile)
+    suspend fun insertDelivery(delivery: Delivery)
 
-    @Query("DELETE FROM users")
-    suspend fun clearAll()
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeliveries(deliveries: List<Delivery>)
+
+    // Delivery Offer
+    @Query("SELECT * FROM delivery_offers WHERE delivery_id = :deliveryId")
+    fun getOffersForDelivery(deliveryId: String): Flow<List<DeliveryOffer>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeliveryOffer(offer: DeliveryOffer)
+
+    // Delivery Package
+    @Query("SELECT * FROM delivery_packages WHERE delivery_id = :deliveryId")
+    suspend fun getPackageForDelivery(deliveryId: String): DeliveryPackage?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeliveryPackage(pkg: DeliveryPackage)
+
+    // Commission Payment
+    @Query("SELECT * FROM commission_payments WHERE driver_id = :driverId ORDER BY created_at DESC")
+    fun getCommissionPayments(driverId: String): Flow<List<CommissionPayment>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCommissionPayment(payment: CommissionPayment)
+
+    @Query("DELETE FROM customers")
+    suspend fun clearCustomers()
+
+    @Query("DELETE FROM drivers")
+    suspend fun clearDrivers()
 }

@@ -20,9 +20,44 @@ object SessionManager {
     private val KEY_NAME      = stringPreferencesKey("user_name")
     private val KEY_AVATAR    = stringPreferencesKey("user_avatar")
     private val KEY_DARK_MODE = androidx.datastore.preferences.core.booleanPreferencesKey("dark_mode")
+    private val KEY_COMPLETED_DELIVERIES = androidx.datastore.preferences.core.stringSetPreferencesKey("completed_deliveries")
+    private val KEY_ACKNOWLEDGED_REJECTED_OFFERS = androidx.datastore.preferences.core.stringSetPreferencesKey("acknowledged_rejected_offers")
 
     fun init(context: Context) {
         dataStore = context.dataStore
+    }
+
+    suspend fun markOfferRejectedAcknowledged(id: String) {
+        if (id.isBlank()) return
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_ACKNOWLEDGED_REJECTED_OFFERS] ?: emptySet()
+            prefs[KEY_ACKNOWLEDGED_REJECTED_OFFERS] = current + id
+        }
+    }
+
+    suspend fun getAcknowledgedRejectedOfferIds(): Set<String> {
+        val prefs = dataStore.data.first()
+        return prefs[KEY_ACKNOWLEDGED_REJECTED_OFFERS] ?: emptySet()
+    }
+
+    suspend fun markDeliveryCompleted(deliveryId: String) {
+        if (deliveryId.isBlank()) return
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_COMPLETED_DELIVERIES] ?: emptySet()
+            prefs[KEY_COMPLETED_DELIVERIES] = current + deliveryId
+        }
+    }
+
+    suspend fun getCompletedDeliveryIds(): Set<String> {
+        val prefs = dataStore.data.first()
+        return prefs[KEY_COMPLETED_DELIVERIES] ?: emptySet()
+    }
+
+    suspend fun isDeliveryCompleted(deliveryId: String): Boolean {
+        if (deliveryId.isBlank()) return false
+        val prefs = dataStore.data.first()
+        val current = prefs[KEY_COMPLETED_DELIVERIES] ?: emptySet()
+        return deliveryId in current
     }
 
     suspend fun saveUser(user: User) {
